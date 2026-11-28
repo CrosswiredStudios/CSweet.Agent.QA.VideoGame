@@ -116,18 +116,17 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
             return;
         }
         var options = await context.Platform.Compute.GetProjectDefaultsAsync(assignment.WorkstreamId, token);
-        if (options is not { State: "Ready", TemplateId: { } template } || options.WorkstreamId != assignment.WorkstreamId ||
-            !options.Features.Contains(BrowserComputeReadiness.Feature))
+        if (BrowserComputeReadiness.Reason(options, assignment.WorkstreamId) is { } unavailable)
         {
             // Retained browser state survives; the platform resumes this same evaluation once compute is ready.
-            Unavailable = BrowserComputeReadiness.Reason(options?.State, options?.ErrorCode, false);
+            Unavailable = unavailable;
             return;
         }
         if (state.EnvironmentId is null)
         {
             var desired = "qa-browser:" + assignment.WorkstreamId.ToString("N");
             var environment = await context.Platform.Compute.ProvisionAsync(new(assignment.WorkstreamId, desired, desired,
-                new("linux", "x64", template, new(2, 2048, 20480), options.MaximumLifetimeSeconds)), token);
+                new("linux", "x64", options!.TemplateId!, new(2, 2048, 20480), options.MaximumLifetimeSeconds)), token);
             if (environment.Id == Guid.Empty) throw new InvalidOperationException("Browser compute admission returned no environment identity.");
             state = state with { EnvironmentId = environment.Id };
             await SaveAsync(token);
@@ -157,6 +156,18 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
             if (request.Kind == "build-archive")
             {
                 var receipt = operation.Result?.BuildArchive;
+                if (operation.Status == "Completed" && operation.Result?.ErrorCode == "workload-unsupported" &&
+                    state.BuildInput is not null && state.ArchiveCompatibilityRetries == 0)
+                {
+                    // A previous Office could acknowledge a dispatch it could not perform. The
+                    // upgraded Office can import the same pinned build under a fresh operation.
+                    var replacement = request with { RequestId = Guid.NewGuid(), ExpectedGeneration = current.Generation,
+                        IdempotencyKey = $"{key}:build-archive:office-upgrade:{operation.Id:N}" };
+                    state = state with { Pending = replacement, OperationId = null, ArchiveCompatibilityRetries = 1 };
+                    await SaveAsync(token);
+                    await AdvanceAsync(token);
+                    return;
+                }
                 if (operation.Status != "Completed" || operation.Result?.ErrorCode is not null || receipt is null ||
                     receipt.SourceCommitSha != state.Commit || receipt.BuildSha256 != state.BuildSha256 || receipt.Length != state.BuildBytes)
                     throw new InvalidOperationException("The exact build transfer has no valid completion receipt; no browser test was run.");
@@ -369,7 +380,8 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     internal sealed record BrowserState(string Commit, string SourceIdentity, string BuildSha256, int BuildBytes,
         IReadOnlyList<int> Widths, bool RequireWebGl, Guid? EnvironmentId = null, int Step = 0, int UploadOffset = 0,
         BrowserRequest? Pending = null, Guid? OperationId = null, BrowserReport? Report = null, int EvidenceOffset = 0, bool Complete = false,
-        Guid? TestOperationId = null, int Cursor = 0, int UploadRecoveries = 0, int EvidenceReadRecoveries = 0, ComputeBuildArchiveInput? BuildInput = null);
+        Guid? TestOperationId = null, int Cursor = 0, int UploadRecoveries = 0, int EvidenceReadRecoveries = 0, ComputeBuildArchiveInput? BuildInput = null,
+        int ArchiveCompatibilityRetries = 0);
     internal sealed record BrowserRequest(Guid RequestId, string Kind, long ExpectedGeneration, string IdempotencyKey, JsonElement Workload, int NextOffset);
     internal sealed record BrowserReport(Guid RequestId, string SourceCommitSha, string BuildSha256, string BrowserVersion,
         bool Passed, IReadOnlyList<ViewportResult> Viewports, string EvidenceSha256, int EvidenceBytes);
