@@ -149,18 +149,21 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
                 await SaveAsync(token);
                 current = await context.Platform.Compute.ReadAsync(state.EnvironmentId.Value, token);
             }
-            if (operation.EnvironmentId != current.Id || operation.Generation != request.ExpectedGeneration + 1 ||
-                current.Generation != operation.Generation)
+            var retryUnsupportedImport = request.Kind == "build-archive" && operation.Status == "Completed" &&
+                operation.Result?.ErrorCode == "workload-unsupported" && state.BuildInput is not null &&
+                state.ArchiveCompatibilityRetries == 0 && current.Generation >= operation.Generation && current.State == "ready";
+            if (operation.Id != state.OperationId || operation.EnvironmentId != current.Id ||
+                operation.Generation != request.ExpectedGeneration + 1 ||
+                current.Generation != operation.Generation && !retryUnsupportedImport)
                 throw new InvalidOperationException("Browser compute returned a different operation identity.");
             if (operation.Status is "Pending" or "Dispatching" or "Reconciling") return;
             if (request.Kind == "build-archive")
             {
                 var receipt = operation.Result?.BuildArchive;
-                if (operation.Status == "Completed" && operation.Result?.ErrorCode == "workload-unsupported" &&
-                    state.BuildInput is not null && state.ArchiveCompatibilityRetries == 0)
+                if (retryUnsupportedImport)
                 {
-                    // A previous Office could acknowledge a dispatch it could not perform. The
-                    // upgraded Office can import the same pinned build under a fresh operation.
+                    // Office rejected the import before copying bytes. A maintenance stop and start can
+                    // advance the generation, so submit the same pinned build at the current fence.
                     var replacement = request with { RequestId = Guid.NewGuid(), ExpectedGeneration = current.Generation,
                         IdempotencyKey = $"{key}:build-archive:office-upgrade:{operation.Id:N}" };
                     state = state with { Pending = replacement, OperationId = null, ArchiveCompatibilityRetries = 1 };

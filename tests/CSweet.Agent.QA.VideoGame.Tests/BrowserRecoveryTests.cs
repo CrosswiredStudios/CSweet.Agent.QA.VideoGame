@@ -105,10 +105,11 @@ public sealed class BrowserRecoveryTests
     public Task Qa_waits_for_each_archive_direction_then_retains_exact_browser_evidence(string scenario)
         => RunRecoveryAsync(false, scenario);
 
-    [Fact]
-    [Trait("Category", "AgentHarness")]
-    public Task Retained_unsupported_archive_recovers_the_same_build_and_runs_Chromium_once()
-        => RunRecoveryAsync(false, "upgraded-office");
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("upgraded-office")]
+    [InlineData("upgraded-office-after-maintenance")]
+    public Task Retained_unsupported_archive_recovers_the_same_build_and_runs_Chromium_once(string scenario)
+        => RunRecoveryAsync(false, scenario);
 
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
@@ -143,6 +144,7 @@ public sealed class BrowserRecoveryTests
         var artifacts = new Dictionary<Guid, byte[]>();
         var submissions = new Dictionary<string, (JsonElement Input, Guid Id)>();
         var buildTransfers = 0; var browserLaunches = 0; var interactionLaunches = 0; var lostReply = false;
+        var upgradedOffice = scenario.StartsWith("upgraded-office", StringComparison.Ordinal);
         var interactions = scenario.StartsWith("interaction",StringComparison.Ordinal);
         var unknownUpload = false; byte[] remotePart = []; var probes=0; var repairs=0;
         var evidence = scenario=="legacy-partial" ? new byte[500000] : Encoding.UTF8.GetBytes("fixture screenshots and trace bytes");
@@ -238,6 +240,7 @@ public sealed class BrowserRecoveryTests
                 if(workload.TryGetProperty("buildArchive", out var bulk))
                 {
                     buildTransfers++;
+                    Assert.Equal(environment.Generation, request.GetProperty("expectedGeneration").GetInt64());
                     var descriptor=bulk.Deserialize<ComputeBuildArchiveInput>(json)!;
                     var parts=states.Values.Where(x=>x.SchemaId=="compute.build-input-part.v1")
                         .Select(x=>x.Payload.Deserialize<ComputeBuildInputPart>(json)!).OrderBy(x=>x.Offset).ToArray();
@@ -246,7 +249,7 @@ public sealed class BrowserRecoveryTests
                     Assert.Equal(descriptor.BuildSha256,Convert.ToHexStringLower(SHA256.HashData(all)));
                     environment=environment with{Generation=environment.Generation+1};
                     var transferred=new ComputeOperation(Guid.NewGuid(),environmentId,environment.Generation,"Pending",null,
-                        scenario == "upgraded-office" && buildTransfers == 1 ? new(ErrorCode: "workload-unsupported") :
+                        upgradedOffice && buildTransfers == 1 ? new(ErrorCode: "workload-unsupported") :
                             new(BuildArchive:new(descriptor.SourceCommitSha,descriptor.BuildSha256,descriptor.Length)));
                     operations[transferred.Id]=transferred; submissions[key]=(request.Clone(),transferred.Id);
                     return Task.FromResult(transferred);
@@ -419,6 +422,8 @@ public sealed class BrowserRecoveryTests
             await testing.Tool().InvokeAsync(new AIFunctionArguments { ["buildDirectory"] = "dist", ["viewportWidths"] = new[] { 375, 1280 }, ["requireWebGl"] = true });
             Assert.True(testing.Pending);
             Assert.Equal("awaiting-compute", testing.WaitOutcome().OutcomeCode);
+            if (scenario == "upgraded-office-after-maintenance")
+                environment = environment with { Generation = environment.Generation + 2 };
             for (var turn = 0; turn < 18 && testing.Pending; turn++) {
                 testing = new GameQaBrowserTesting(assignment with { AttemptId = Guid.NewGuid() }, source, journal, context);
                 try { await testing.ResumeAsync(default); }
@@ -426,7 +431,7 @@ public sealed class BrowserRecoveryTests
             }
             Assert.False(testing.Pending);
             Assert.Equal(1, browserLaunches);
-            Assert.Equal(legacyUpload ? 0 : scenario == "upgraded-office" ? 2 : 1, buildTransfers);
+            Assert.Equal(legacyUpload ? 0 : upgradedOffice ? 2 : 1, buildTransfers);
             Assert.Equal(scenario is "uploaded" or "missing" ? 1 : 0, probes);
             Assert.Equal(scenario == "missing" ? 1 : 0,repairs);
             Assert.Contains("Observed browser compute evidence", testing.Evidence);
