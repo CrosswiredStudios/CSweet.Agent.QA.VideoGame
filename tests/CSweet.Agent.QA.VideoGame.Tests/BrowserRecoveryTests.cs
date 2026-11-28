@@ -6,11 +6,15 @@ using CSweet.Agent.SDK;
 using CSweet.Agent.SDK.Compute;
 using CSweet.WorkManagement.Contracts;
 using Microsoft.Extensions.AI;
+using TestHost = CSweet.Agent.Testing.AgentTestHost;
+using TestRuntime = CSweet.Agent.SDK.AgentTestRuntime;
 
 namespace CSweet.Agent.QA.VideoGame.Tests;
 
 public sealed class BrowserRecoveryTests
 {
+    private static readonly string[] ArchiveFeatures = [BrowserComputeReadiness.Feature,
+        BrowserComputeReadiness.BuildArchiveFeature, BrowserComputeReadiness.EvidenceArchiveFeature];
     [Fact]
     public Task Static_build_upload_uses_one_compute_generation_for_all_retained_bytes() => RunRecoveryAsync(false,"bulk-transfer");
     [Fact]
@@ -95,6 +99,17 @@ public sealed class BrowserRecoveryTests
     public Task Preparation_failures_never_claim_queued_compute_and_recover_after_readiness(string scenario)
         => RunRecoveryAsync(false, scenario);
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("unready-build-archive")]
+    [InlineData("unready-evidence-archive")]
+    public Task Qa_waits_for_each_archive_direction_then_retains_exact_browser_evidence(string scenario)
+        => RunRecoveryAsync(false, scenario);
+
+    [Fact]
+    [Trait("Category", "AgentHarness")]
+    public Task Retained_unsupported_archive_recovers_the_same_build_and_runs_Chromium_once()
+        => RunRecoveryAsync(false, "upgraded-office");
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -102,6 +117,25 @@ public sealed class BrowserRecoveryTests
         var workspaceId = Guid.NewGuid(); var itemId = Guid.NewGuid(); var environmentId = Guid.NewGuid();
         var commit = new string('a', 40); var project = Guid.NewGuid(); var repositoryId = Guid.NewGuid();
         var wrongHistory = false;
+        var installation = Guid.NewGuid();
+        var organization = Guid.NewGuid();
+        var board = Guid.NewGuid();
+        var package = Guid.NewGuid();
+        var digest = new string('a', 64);
+        var members = new[] { new ArtifactPackageMemberDigest(Guid.NewGuid(), Guid.NewGuid(), "brief", digest) };
+        var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
+            new(["Validate"], ["Boots in browser"])
+            {
+                Verifications = [new(WorkItemVerificationKinds.BrowserSmoke)],
+                ArtifactPackageDigest = new(package, 1, ArtifactPackageDigestCalculator.Calculate(package, 1, members),
+                    DateTimeOffset.UtcNow, members)
+            })
+        {
+            AssignmentRequirements = new("game-quality-assurance", [], [], ["work.execution.run"]),
+            AssignmentSelection = new(installation, 1, digest, [], digest, DateTimeOffset.UtcNow)
+        };
+        var delivery = new WorkItemDeliverySpecification(repositoryId, ["Build"], ["Boots in browser"])
+            { DeliveryKind = "Code", BaseBranch = "story", DeliveryPlanId = Guid.NewGuid() };
         var preparationReady = !scenario.StartsWith("unready-", StringComparison.Ordinal);
         var environment = new ComputeEnvironment(environmentId, 1, 1, "running", "ready", "ephemeral",
             DateTimeOffset.UtcNow, DateTimeOffset.MaxValue, null);
@@ -116,7 +150,13 @@ public sealed class BrowserRecoveryTests
         byte[] interactionEvidence=[];
         var exported=new HashSet<string>();
         var evidenceReads=0; var lostEvidenceReadReply=false;
-        var runtime = new AgentTestRuntime()
+        var runtime = new TestRuntime()
+            .RegisterCapability<WorkItemReference, WorkItem>(WorkItemCapabilities.Read, (_, _) =>
+                Task.FromResult(JsonSerializer.Deserialize<WorkItem>("{}")! with
+                {
+                    Id = itemId, PlanningRevision = 1, Planning = input.Planning, Delivery = delivery,
+                    StageAssignments = [new("quality", "AgentInstallation", AgentInstallationId: installation)]
+                }))
             .RegisterCapability<AgentOperatingStateReadRequest, AgentOperatingStateReadResponse>(PlatformCapabilities.AgentOperatingStateRead,
                 (read, _) => Task.FromResult(new AgentOperatingStateReadResponse(states.GetValueOrDefault(read.StateKey))))
             .RegisterCapability<AgentOperatingStateWriteRequest, AgentOperatingStateResponse>(PlatformCapabilities.AgentOperatingStateWrite, (write, _) => {
@@ -147,7 +187,13 @@ public sealed class BrowserRecoveryTests
                 }
                 object result = request.TryGetProperty("defaults", out _) ? new ComputeDefaults(!preparationReady && scenario == "unready-pending" ? "Pending" :
                     !preparationReady && scenario == "unready-failed" ? "Failed" : "Ready", project, "browser-fixture", null)
-                    { Features = !preparationReady && scenario == "unready-feature" ? [] : ["browser-testing-v1"] } :
+                    { Features = !preparationReady ? scenario switch
+                        {
+                            "unready-feature" => [],
+                            "unready-build-archive" => [BrowserComputeReadiness.Feature, BrowserComputeReadiness.EvidenceArchiveFeature],
+                            "unready-evidence-archive" => [BrowserComputeReadiness.Feature, BrowserComputeReadiness.BuildArchiveFeature],
+                            _ => ArchiveFeatures
+                        } : ArchiveFeatures } :
                     request.TryGetProperty("operationId", out var identity) ? operations[identity.GetGuid()] with { Status = "Completed" } : environment;
                 return Task.FromResult(JsonSerializer.SerializeToElement(result, json));
             })
@@ -200,7 +246,8 @@ public sealed class BrowserRecoveryTests
                     Assert.Equal(descriptor.BuildSha256,Convert.ToHexStringLower(SHA256.HashData(all)));
                     environment=environment with{Generation=environment.Generation+1};
                     var transferred=new ComputeOperation(Guid.NewGuid(),environmentId,environment.Generation,"Pending",null,
-                        new(BuildArchive:new(descriptor.SourceCommitSha,descriptor.BuildSha256,descriptor.Length)));
+                        scenario == "upgraded-office" && buildTransfers == 1 ? new(ErrorCode: "workload-unsupported") :
+                            new(BuildArchive:new(descriptor.SourceCommitSha,descriptor.BuildSha256,descriptor.Length)));
                     operations[transferred.Id]=transferred; submissions[key]=(request.Clone(),transferred.Id);
                     return Task.FromResult(transferred);
                 }
@@ -293,8 +340,23 @@ public sealed class BrowserRecoveryTests
         var assignment = JsonSerializer.Deserialize<WorkExecutionAssignment>("{}")! with { ItemId = itemId, WorkstreamId = project,
             Scope = WorkExecutionScopes.Task, SprintId = Guid.NewGuid(), SprintExecutionId = Guid.NewGuid(), PolicyRevisionId = Guid.NewGuid(),
             StageKey = "quality", StageExecutionId = Guid.NewGuid(), AttemptId = Guid.NewGuid(), AssignmentRevision = 1 };
-        var input = new WorkExecutionInputV1(Guid.NewGuid(), itemId, 1, new(["Validate"], ["Boots in browser"]));
-        var delivery = JsonSerializer.Deserialize<WorkItemDeliverySpecification>("{}")! with { DeliveryKind = "Code" };
+        var dispatch = assignment with { OrganizationId = organization, BoardId = board, WorkstreamId = project,
+            Scope = "Task", SprintId = Guid.NewGuid(), SprintExecutionId = Guid.NewGuid(), PolicyRevisionId = Guid.NewGuid(),
+            PlanningRevision = 1, DeliveryPlanId = delivery.DeliveryPlanId, AgentInstallationId = installation,
+            ExecutionId = Guid.NewGuid(), Attempt = 1, Deadline = DateTimeOffset.UtcNow.AddMinutes(5),
+            Item = JsonSerializer.SerializeToElement(new { id = itemId }, json),
+            Input = JsonSerializer.SerializeToElement(input, json), PriorOutcomes = [], Evidence = [] };
+        if (scenario is "unready-build-archive" or "unready-evidence-archive")
+        {
+            var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+            var result = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, dispatch);
+            Assert.True(result.Succeeded, result.Error);
+            var outcome = result.Value?.Deserialize<WorkExecutionOutcomeV1>(json);
+            Assert.Equal(BrowserComputeReadiness.OutcomeCode, outcome?.OutcomeCode);
+            Assert.Contains(scenario == "unready-build-archive" ? BrowserComputeReadiness.BuildArchiveFeature :
+                BrowserComputeReadiness.EvidenceArchiveFeature, outcome?.Summary);
+            Assert.Empty(submissions);
+        }
         var root = PlatformGitWorkspaceClient.LocalWorkspacePath(workspaceId);
         try {
             await using var source = await GameQaInputWorkspace.PrepareAsync(assignment, delivery, context, default);
@@ -337,7 +399,7 @@ public sealed class BrowserRecoveryTests
                 var unreadyArguments = new AIFunctionArguments { ["buildDirectory"] = "dist", ["viewportWidths"] = new[] { 375, 1280 }, ["requireWebGl"] = true };
                 // Unready project compute is an infrastructure wait (since 5.6.0): the tool tells the model to finish the turn
                 // without a verdict. Admission or identity errors still fail the call.
-                if (scenario is "unready-pending" or "unready-failed" or "unready-feature")
+                if (scenario is not ("unready-provision" or "unready-empty-identity"))
                 {
                     await testing.Tool().InvokeAsync(unreadyArguments);
                     Assert.NotNull(testing.Unavailable);
@@ -351,7 +413,7 @@ public sealed class BrowserRecoveryTests
                 testing = new GameQaBrowserTesting(assignment with { AttemptId = Guid.NewGuid() }, source, journal, context);
                 await testing.ResumeAsync(default);
                 // Nothing was staged while compute was unready, so the resumed turn starts the test itself.
-                if (scenario is "unready-pending" or "unready-failed" or "unready-feature") await testing.Tool().InvokeAsync(unreadyArguments);
+                if (scenario is not ("unready-provision" or "unready-empty-identity")) await testing.Tool().InvokeAsync(unreadyArguments);
             }
             else if (!legacyUpload)
             await testing.Tool().InvokeAsync(new AIFunctionArguments { ["buildDirectory"] = "dist", ["viewportWidths"] = new[] { 375, 1280 }, ["requireWebGl"] = true });
@@ -364,8 +426,8 @@ public sealed class BrowserRecoveryTests
             }
             Assert.False(testing.Pending);
             Assert.Equal(1, browserLaunches);
-            Assert.Equal(legacyUpload?0:1,buildTransfers);
-            Assert.Equal(scenario == "none" || scenario == "bulk-transfer" || scenario == "legacy-partial" || interactions || scenario.StartsWith("unready-", StringComparison.Ordinal) || scenario.StartsWith("evidence-read-",StringComparison.Ordinal) ? 0 : 1,probes);
+            Assert.Equal(legacyUpload ? 0 : scenario == "upgraded-office" ? 2 : 1, buildTransfers);
+            Assert.Equal(scenario is "uploaded" or "missing" ? 1 : 0, probes);
             Assert.Equal(scenario == "missing" ? 1 : 0,repairs);
             Assert.Contains("Observed browser compute evidence", testing.Evidence);
             Assert.Equal(3, testing.ExecutionEvidence.Count);

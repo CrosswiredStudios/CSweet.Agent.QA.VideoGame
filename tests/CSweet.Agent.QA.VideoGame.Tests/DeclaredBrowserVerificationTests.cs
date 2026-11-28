@@ -56,7 +56,7 @@ public sealed class DeclaredBrowserVerificationTests
         Assert.Null(BrowserComputeReadiness.Reason("Ready", null, true));
         var reason = BrowserComputeReadiness.Reason("Failed", "compute_checks_failed", false)!;
         Assert.Contains("compute_checks_failed", reason);
-        Assert.Contains("does not return to engineering", reason);
+        Assert.Contains("QA can resume", reason);
 
         var assignment = System.Text.Json.JsonSerializer.Deserialize<WorkExecutionAssignment>("{}")! with
             { StageExecutionId = Guid.NewGuid(), AttemptId = Guid.NewGuid() };
