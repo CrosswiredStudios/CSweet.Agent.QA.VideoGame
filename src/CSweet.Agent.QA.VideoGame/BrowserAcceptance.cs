@@ -43,7 +43,7 @@ internal static class BrowserAcceptance
               "from emitted events, reports one assertion per criterion and compares the run with each generated observation record. " +
               QaScenarioAssessment.VerdictGuidance + " Use further test_web_interactions scripts only to " +
               "settle a declared criterion the scenario checks do not really measure; cite it (check(name, satisfied, evidence, { criterion: index })). " +
-              "Other criteria need no live interaction evidence; judge them from the build, tests, source and smoke result."
+              GameQaInteractionTesting.ProbeGuidance + " Other criteria need no live interaction evidence; judge them from the build, tests, source and smoke result."
             : WorkItemVerifications.IsDeclared(planning)
                 ? "No acceptance criterion is declared as needing live interaction evidence. test_web_interactions is optional: use it only to settle a specific criterion you cannot judge otherwise."
                 : "This ticket was planned before interaction declarations existed. Use test_web_interactions only where a criterion needs behavior observed in the running build.";

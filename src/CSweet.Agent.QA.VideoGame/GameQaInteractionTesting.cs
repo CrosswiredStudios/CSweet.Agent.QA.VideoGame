@@ -17,7 +17,12 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 {
     private readonly GameQaBehavioralPolicy policy = policy ?? GameQaBehavioralPolicy.Unbounded;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private const string RunnerVersion = "4";
+    private const string RunnerVersion = "5";
+    internal const string ProbeGuidance =
+        "Assert a reaction only after input or an observed event reaches its prerequisite. " +
+        "If the probe never reaches that prerequisite, record what happened as check(name, false, evidence, { criterion: index, kind: 'inconclusive' }). " +
+        "An inconclusive probe does not establish a pass and leaves prior evidence for that criterion intact. " +
+        "A reaction that fails after its prerequisite is observed remains a failed assertion.";
     private readonly string key = StateKey(assignment, journal.Identity);
     internal static string StateKey(WorkExecutionAssignment assignment, string identity) =>
         "qa-checks:" + (assignment.Scope is "Release" or "Epic" or "Story"
@@ -41,7 +46,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
          state.Report is {} report ?
             "Observed independent Chromium behavior checks (not other browsers/devices):\n" + JsonSerializer.Serialize(report,Json) +
             (report.ScriptError is {} error ? "\nYour test script stopped early (harness problem, not a product defect): " + error : "") +
-            "\nThe exact authored test" + ((report.OmittedEvidence?.Count ?? 0) > 0 ? $" and result are retained (omitted to fit the evidence budget: {string.Join(", ", report.OmittedEvidence!)})" :
+            "\nThe exact authored test" + ((report.OmittedEvidence?.Count ?? 0) > 0 ? $" and result are retained (evidence omitted: {string.Join(", ", report.OmittedEvidence!)})" :
                 ", screenshot, trace and result are retained") + " in read_qa_evidence." : "") +
         (state.ScenarioAssessment is { } scenarios ? "\n" + scenarios.Note + "\n" +
             (scenarios.Blockers.Count > 0 ? "Scenario blockers: " + string.Join("\n", scenarios.Blockers.Take(8)) + "\n" : "") +
@@ -113,7 +118,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         if(Pending)onPending?.Invoke();
         return new {pending=Pending,budgetSpent=false,evidence=Evidence,instruction=Pending ?
             "Finish the turn without a verdict; compute events resume QA. Do not poll." : CompletedInstruction()};
-    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. Existing untracked UTF-8 scripts inside this workspace also work. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or file:///tmp/build/<relative-output-file> for local-file delivery of this same extracted build. File access outside /tmp/build and external origins remain denied. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. Do not mock browser APIs or hard-code success. Node module access is inside the isolated, network-disabled compute container only. Runtime budget is 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass.");
+    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. Existing untracked UTF-8 scripts inside this workspace also work. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or file:///tmp/build/<relative-output-file> for local-file delivery of this same extracted build. File access outside /tmp/build and external origins remain denied. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. Do not mock browser APIs or hard-code success. Node module access is inside the isolated, network-disabled compute container only. Runtime budget is 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
 
     /// <summary>
     /// run_scenario_contract: saves the shared scenario script as an ordinary source-bound draft (so continuation restores
@@ -266,7 +271,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             report=report with{EvidenceSha256=state.Manifest.EvidenceSha256,EvidenceBytes=state.Manifest.EvidenceBytes};
             ValidateReport(report,state,state.Manifest.RequestId);
             var results=(state.CriterionResults??[]).ToDictionary(x=>x.Index);
-            foreach(var check in report.Checks.Where(c=>c.Criterion is not null && c.Kind!="observation"))
+            foreach(var check in report.Checks.Where(c=>c.Criterion is not null && c.Kind is not ("observation" or "inconclusive")))
                 results[check.Criterion!.Value]=new(check.Criterion.Value,check.Satisfied && report.ScriptError is null,state.Run);
             if(report.Passed!=state.Manifest.Passed||report.Checks.Count!=state.Manifest.CheckCount||report.Errors.Count!=state.Manifest.ErrorCount||
                 report.BrowserVersion!=state.Manifest.BrowserVersion)throw GameQaDefects.Agent("Full behavioral assertions differ from their compute receipt.");
@@ -342,8 +347,9 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             report.ScriptSha256!=expected.ScriptSha256||string.IsNullOrWhiteSpace(report.BrowserVersion)||report.Checks is null||report.Errors is null||
             report.Checks.Count>24||report.Checks.Any(c=>string.IsNullOrWhiteSpace(c.Name)||string.IsNullOrWhiteSpace(c.Evidence))||
             report.Checks.Select(c=>c.Name).Distinct(StringComparer.Ordinal).Count()!=report.Checks.Count||
-            report.Checks.Any(c=>c.Kind is not (null or "assertion" or "observation")||c.Criterion is <0)||
-            report.Passed!=(report.Checks.Count>0&&report.ScriptError is null&&report.Checks.All(c=>c.Kind=="observation"||c.Satisfied)&&report.Errors.Count==0)||
+            report.Checks.Any(c => c.Kind is not (null or "assertion" or "observation" or "inconclusive") || c.Criterion is < 0 ||
+                c.Kind == "inconclusive" && (c.Criterion is null || c.Satisfied)) ||
+            report.Passed!=(report.Checks.Count>0&&report.ScriptError is null&&report.Checks.All(c=>c.Kind is "observation" or "inconclusive"||c.Satisfied)&&report.Errors.Count==0)||
             report.EvidenceBytes < 1||report.EvidenceSha256 is not {Length:64}||report.EvidenceSha256.Any(c=>!Uri.IsHexDigit(c)))
             throw new InvalidOperationException("Behavioral results do not bind the exact source, build, script and executed assertions.");
     }
@@ -416,7 +422,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);
     internal sealed record Report(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         IReadOnlyList<Check> Checks,IReadOnlyList<string> Errors,string EvidenceSha256,int EvidenceBytes,
-        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null);
+        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null,string? CaptureWarning=null);
     internal sealed record Check(string Name,bool Satisfied,string Evidence,int? Criterion=null,string? Kind=null);
     internal sealed record Receipt(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         int CheckCount,int ErrorCount,string EvidenceSha256,int EvidenceBytes);
