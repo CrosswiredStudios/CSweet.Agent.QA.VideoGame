@@ -318,9 +318,14 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         state = state with { OperationId=operation.Id }; await SaveAsync(token);
     }
 
-    private Task<ComputeOperation> SubmitAsync(BrowserRequest request, CancellationToken token) =>
-        context.Platform.InvokeAsync<object, ComputeOperation>(ComputeCapabilities.Execute,
-            new { environmentId = state!.EnvironmentId, request.ExpectedGeneration, request.IdempotencyKey, workload = request.Workload }, token);
+    private Task<ComputeOperation> SubmitAsync(BrowserRequest request, CancellationToken token)
+    {
+        // Existing valid keys must still deduplicate. Overlong keys could never have been accepted.
+        var idempotencyKey = request.IdempotencyKey.Length <= 128 ? request.IdempotencyKey :
+            "qa-browser:sha256:" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(request.IdempotencyKey)));
+        return context.Platform.InvokeAsync<object, ComputeOperation>(ComputeCapabilities.Execute,
+            new { environmentId = state!.EnvironmentId, request.ExpectedGeneration, idempotencyKey, workload = request.Workload }, token);
+    }
 
     internal static void ValidateWidths(IReadOnlyList<int> widths)
     {

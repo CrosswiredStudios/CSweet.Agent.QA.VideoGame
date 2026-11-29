@@ -111,6 +111,10 @@ public sealed class BrowserRecoveryTests
     public Task Retained_unsupported_archive_recovers_the_same_build_and_runs_Chromium_once(string scenario)
         => RunRecoveryAsync(false, scenario);
 
+    [Fact, Trait("Category", "AgentHarness")]
+    public Task Retained_overlong_archive_key_resumes_from_QA_retry_without_duplicate_compute()
+        => RunRecoveryAsync(false, "upgraded-office-rejected-key");
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -201,6 +205,7 @@ public sealed class BrowserRecoveryTests
             })
             .RegisterCapability<JsonElement, ComputeOperation>(ComputeCapabilities.Execute, (request, _) => {
                 var key = request.GetProperty("idempotencyKey").GetString()!;
+                Assert.InRange(key.Length, 1, 128);
                 if (submissions.TryGetValue(key, out var retained)) {
                     Assert.Equal(retained.Input.GetRawText(), request.GetRawText());
                     return Task.FromResult(operations[retained.Id]);
@@ -349,6 +354,7 @@ public sealed class BrowserRecoveryTests
             ExecutionId = Guid.NewGuid(), Attempt = 1, Deadline = DateTimeOffset.UtcNow.AddMinutes(5),
             Item = JsonSerializer.SerializeToElement(new { id = itemId }, json),
             Input = JsonSerializer.SerializeToElement(input, json), PriorOutcomes = [], Evidence = [] };
+        if (scenario == "upgraded-office-rejected-key") assignment = dispatch;
         if (scenario is "unready-build-archive" or "unready-evidence-archive")
         {
             var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
@@ -424,6 +430,56 @@ public sealed class BrowserRecoveryTests
             Assert.Equal("awaiting-compute", testing.WaitOutcome().OutcomeCode);
             if (scenario == "upgraded-office-after-maintenance")
                 environment = environment with { Generation = environment.Generation + 2 };
+            if (scenario == "upgraded-office-rejected-key")
+            {
+                var stateKey = "qa-browser:" + journal.Identity;
+                var retained = states[stateKey];
+                var payload = retained.Payload.Deserialize<GameQaBrowserTesting.BrowserState>(json)!;
+                var rejectedKey = $"{stateKey}:build-archive:office-upgrade:{payload.OperationId:N}";
+                Assert.True(rejectedKey.Length > 128);
+                var rejected = payload.Pending! with
+                {
+                    RequestId = Guid.NewGuid(),
+                    ExpectedGeneration = environment.Generation,
+                    IdempotencyKey = rejectedKey
+                };
+                states[stateKey] = retained with
+                {
+                    Payload = JsonSerializer.SerializeToElement(payload with
+                    {
+                        Pending = rejected, OperationId = null, ArchiveCompatibilityRetries = 1
+                    }, json)
+                };
+                const string error = "QA could not invoke compute.execute.v1 (ValidationFailed): JSON Schema validation failed: $.idempotencyKey is too long.";
+                var retry = dispatch with
+                {
+                    AttemptId = Guid.NewGuid(), Attempt = 2,
+                    PriorOutcomes = [new(dispatch.StageExecutionId, dispatch.AttemptId, WorkExecutionDispositions.Blocked,
+                        "blocked", error, JsonSerializer.SerializeToElement(new { qaProcessingError = error }), [], [])]
+                };
+                var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                var result = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.True(result.Succeeded, result.Error);
+                var outcome = result.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                Assert.True(outcome.OutcomeCode == "awaiting-compute", outcome.Summary);
+                Assert.Equal(2, buildTransfers);
+                Assert.Equal(2, submissions.Count);
+                var submitted = states[stateKey].Payload.Deserialize<GameQaBrowserTesting.BrowserState>(json)!;
+                Assert.Equal(rejected.Workload.GetRawText(), submitted.Pending!.Workload.GetRawText());
+                Assert.Contains(submitted.OperationId!.Value, operations.Keys);
+                // Replay the saved pending request after an accepted reply is lost.
+                var saved = states[stateKey];
+                states[stateKey] = saved with
+                {
+                    Payload = JsonSerializer.SerializeToElement(submitted with { OperationId = null }, json)
+                };
+                host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                result = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.True(result.Succeeded, result.Error);
+                Assert.Equal(2, buildTransfers);
+                Assert.Equal(2, submissions.Count);
+                Assert.Equal(submitted.OperationId, states[stateKey].Payload.Deserialize<GameQaBrowserTesting.BrowserState>(json)!.OperationId);
+            }
             for (var turn = 0; turn < 18 && testing.Pending; turn++) {
                 testing = new GameQaBrowserTesting(assignment with { AttemptId = Guid.NewGuid() }, source, journal, context);
                 try { await testing.ResumeAsync(default); }
