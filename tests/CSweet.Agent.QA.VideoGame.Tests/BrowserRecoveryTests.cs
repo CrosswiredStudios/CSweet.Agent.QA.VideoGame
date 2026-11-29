@@ -120,6 +120,7 @@ public sealed class BrowserRecoveryTests
     [InlineData("scenario-build-mismatch")]
     [InlineData("scenario-failed-check")]
     [InlineData("scenario-changed-assertion")]
+    [InlineData("scenario-precondition")]
     public Task Shared_scenario_receipt_controls_the_public_QA_verdict(string scenario)
         => RunRecoveryAsync(false, scenario);
 
@@ -136,6 +137,7 @@ public sealed class BrowserRecoveryTests
         var package = Guid.NewGuid();
         var digest = new string('a', 64);
         var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
+        var missingPrecondition = scenario == "scenario-precondition";
         var currentBuildContent = new string('b', 64);
         var blocker = scenario switch
         {
@@ -160,7 +162,9 @@ public sealed class BrowserRecoveryTests
         var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
             new(["Validate"], ["Boots in browser"])
             {
-                Verifications = [new(WorkItemVerificationKinds.BrowserSmoke)],
+                Verifications = scenarioVerdict ? [new(WorkItemVerificationKinds.BrowserSmoke),
+                    new(WorkItemVerificationKinds.BrowserInteraction) { CriterionIndexes = [0] }] :
+                    [new(WorkItemVerificationKinds.BrowserSmoke)],
                 ArtifactPackageDigest = new(package, 1, ArtifactPackageDigestCalculator.Calculate(package, 1, members),
                     DateTimeOffset.UtcNow, members)
             })
@@ -310,13 +314,16 @@ public sealed class BrowserRecoveryTests
                     Assert.Contains("--rm",command.Arguments);Assert.Contains("26s",command.Arguments);
                     Assert.Contains("--cap-drop=ALL",command.Arguments);Assert.Contains("--security-opt=no-new-privileges",command.Arguments);
                     var identity=JsonDocument.Parse(command.Arguments.Last()).RootElement;
+                    var inconclusive = missingPrecondition && interactionLaunches > 1;
                     var fullReport=new GameQaInteractionTesting.Report(requestId,commit,
                         identity.GetProperty("buildSha256").GetString()!,identity.GetProperty("scriptSha256").GetString()!,"Chromium fixture",!failedScenario,
-                        [new("visual observation",!failedScenario,"Real fixture browser observation", scenarioVerdict ? 0 : null)],[],new('d',64),100);
+                        [inconclusive ? new("flash after break",false,"No brick broke during this short rally.",0,"inconclusive") :
+                            new("visual observation",!failedScenario,"Real fixture browser observation", scenarioVerdict ? 0 : null)],[],new('d',64),100,
+                        OmittedEvidence: inconclusive ? ["final.png"] : null, CaptureWarning: inconclusive ? "Screenshot timed out." : null);
                     using(var buffer=new MemoryStream()) {
                         using(var archive=new ZipArchive(buffer,ZipArchiveMode.Create,true)){
                             using (var writer=new StreamWriter(archive.CreateEntry("result.json").Open())) writer.Write(JsonSerializer.Serialize(fullReport,json));
-                            if (scenarioVerdict)
+                            if (scenarioVerdict && !inconclusive)
                             {
                                 using var writer = new StreamWriter(archive.CreateEntry("scenarios.json").Open());
                                 writer.Write(observed);
@@ -532,6 +539,22 @@ public sealed class BrowserRecoveryTests
                 var behavior = new GameQaInteractionTesting(assignment, source, journal, testing, context);
                 await behavior.ScenarioTool(new GameQaBrowserScripts(assignment, source, journal, context)).InvokeAsync(new());
                 AssertCurrentWait(behavior);
+                if (missingPrecondition)
+                {
+                    for (var turn = 0; turn < 8 && behavior.Pending; turn++)
+                    {
+                        behavior = new GameQaInteractionTesting(assignment, source, journal, testing, context);
+                        await behavior.ResumeAsync(default);
+                    }
+                    Assert.Contains(0, behavior.SatisfiedCriteria);
+                    var scripts = new GameQaBrowserScripts(assignment, source, journal, context);
+                    var draft = JsonSerializer.SerializeToElement(await scripts.Tool().InvokeAsync(new()
+                    {
+                        ["script"] = "check('flash after break', false, 'The rally produced no trigger.', { criterion: 0, kind: 'inconclusive' });"
+                    }));
+                    await behavior.Tool().InvokeAsync(new() { ["testScriptPath"] = draft.GetProperty("testScriptPath").GetString()! });
+                    AssertCurrentWait(behavior);
+                }
                 var modelCalls = 0;
                 var comments = 0;
                 runtime.RegisterCapability<CommentOnWorkItemRequest, WorkItemComment>(WorkItemCapabilities.Comment, (_, _) =>
@@ -548,6 +571,11 @@ public sealed class BrowserRecoveryTests
                     {
                         Assert.Contains(blocker is null ? "Observed values or event traces vary by run" :
                             failedScenario ? "The independent browser scenario has failed checks" : blocker, prompt);
+                        if (missingPrecondition)
+                        {
+                            Assert.Contains("No brick broke during this short rally", prompt);
+                            Assert.Contains("Screenshot timed out", prompt);
+                        }
                     }
                     else if (call == 2)
                         Assert.Contains(blocker!, prompt);
@@ -585,7 +613,7 @@ public sealed class BrowserRecoveryTests
                 Assert.True(verdict?.OutcomeCode == (blocker is null ? "passed" : "failed"), verdict?.Summary);
                 Assert.Equal(blocker is null ? 1 : 2, modelCalls);
                 Assert.Equal(1, comments);
-                Assert.Equal(1, interactionLaunches);
+                Assert.Equal(missingPrecondition ? 2 : 1, interactionLaunches);
                 return;
             }
             if(interactions) {

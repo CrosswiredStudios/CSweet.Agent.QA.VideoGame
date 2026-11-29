@@ -47,7 +47,7 @@ if scenarios.exists():
 report = json.loads((evidence / 'result.json').read_text())
 known = [name for name in ORDER if (evidence / name).exists()]
 names = known + sorted(f.name for f in evidence.iterdir() if f.name not in known and f.name != 'evidence.zip')
-report['omittedEvidence'] = []
+report.setdefault('omittedEvidence', [])
 (evidence / 'result.json').write_text(json.dumps(report))
 with zipfile.ZipFile(evidence / 'evidence.zip', 'w', zipfile.ZIP_DEFLATED) as archive:
     for name in names:

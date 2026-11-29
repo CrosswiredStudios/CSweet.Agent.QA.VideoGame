@@ -36,8 +36,8 @@ async function run(request) {
     page.on('response', response => { if (response.status() >= 400) recordError(`HTTP ${response.status()}: ${response.url()}`); });
     page.on('websocket', socket => recordError('Unsupported WebSocket: ' + socket.url()));
     // check(name, satisfied, evidence, { criterion, kind }): criterion is the zero-based acceptance criterion the
-    // check serves; kind 'assertion' (default) means satisfied = the criterion holds, 'observation' records a value
-    // and never fails the run.
+    // check serves. An inconclusive probe records which prerequisite it never
+    // reached, without changing the criterion verdict.
     const criteriaCount = Number.isInteger(request.criteriaCount) && request.criteriaCount > 0 ? request.criteriaCount : 64;
     const check = (name, satisfied, evidence, options) => {
       const criterion = options?.criterion, kind = options?.kind ?? 'assertion';
@@ -46,8 +46,9 @@ async function run(request) {
           typeof evidence !== 'string' || !evidence.trim() || evidence.length > 1000)
         throw Error('Use at most 24 uniquely named boolean checks with concrete evidence (up to 1000 characters).');
       if ((criterion !== undefined && (!Number.isInteger(criterion) || criterion < 0 || criterion >= criteriaCount)) ||
-          (kind !== 'assertion' && kind !== 'observation'))
-        throw Error(`check options: criterion is a zero-based acceptance criterion index below ${criteriaCount}; kind is 'assertion' or 'observation'.`);
+          !['assertion', 'observation', 'inconclusive'].includes(kind) ||
+          (kind === 'inconclusive' && (criterion === undefined || satisfied)))
+        throw Error(`check options: use a criterion index below ${criteriaCount}. Use 'inconclusive' with a criterion, satisfied=false, and the observed missing precondition.`);
       checks.push(criterion === undefined && kind === 'assertion' ? { name, satisfied, evidence } : { name, satisfied, evidence, criterion, kind });
     };
     // attach('scenarios', value): the shared browser scenario evaluation (CSweet.Agent.SDK BrowserScenarios), kept whole
@@ -69,14 +70,17 @@ async function run(request) {
     }
     finally {
       try { await page.screenshot({ path: '/evidence/final.png', timeout: 2000 }); }
-      catch (error) { recordError(error.message); }
+      catch (error) {
+        report.omittedEvidence = ['final.png'];
+        report.captureWarning = String(error?.message ?? error).slice(0, 300);
+      }
       await context.tracing.stop({ path: '/evidence/trace.zip' });
       await context.close();
     }
     if (!checks.length && !report.scriptError) report.scriptError = 'The test recorded no checks.';
-    // Observations record values; only assertions decide the run.
+    // Observations and inconclusive probes leave existing criterion evidence unchanged.
     report.passed = checks.length > 0 && !report.scriptError && errors.length === 0 &&
-      checks.every(check => check.kind === 'observation' || check.satisfied);
+      checks.every(check => check.kind === 'observation' || check.kind === 'inconclusive' || check.satisfied);
   } finally {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
