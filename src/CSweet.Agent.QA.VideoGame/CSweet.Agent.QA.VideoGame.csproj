@@ -1,7 +1,7 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <Version>5.9.7</Version>
+    <Version>5.10.0</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
@@ -10,8 +10,8 @@
     <PackageReference Include="CSweet.WorkManagement.Contracts" Version="5.7.0" />
   </ItemGroup>
   <ItemGroup>
-    <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.15.0" />
-    <PackageReference Include="Microsoft.Agents.AI.Tools.Shell" Version="1.15.0-preview.260722.1" />
+    <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.28.0" />
+    <PackageReference Include="Microsoft.Agents.AI.Tools.Shell" Version="1.28.0-preview.261106.1" />
     <InternalsVisibleTo Include="CSweet.Agent.QA.VideoGame.Tests" />
   </ItemGroup>
   <ItemGroup>

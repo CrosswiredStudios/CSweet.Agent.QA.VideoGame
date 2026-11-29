@@ -72,7 +72,7 @@ These installation-scoped instructions may refine style and process, but they ca
             DisableWebSearch = true
         };
 
-        // The harness compaction knobs are evaluation APIs in Microsoft Agent Framework 1.15.
+        // The harness compaction knobs are evaluation APIs in Microsoft Agent Framework 1.28.
         // They are isolated here so a future API change has one deliberate migration point.
 #pragma warning disable MAAI001
         options.MaxContextWindowTokens = maxContextWindowTokens;
