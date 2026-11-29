@@ -40,8 +40,8 @@ internal static class BrowserAcceptance
             ? "Live interaction evidence is required for these acceptance criteria only (zero-based index: text): " +
               string.Join("; ", policy.InteractionCriteria.Select(i => $"{i}: {criteria[i]}")) +
               ". First call run_scenario_contract: it repeats the author's shared browser scenario run on this exact build, judges every check " +
-              "from emitted events, reports one assertion per criterion and compares the run with each generated observation record. Report " +
-              "every failed check and every record difference together in this verdict. Use further test_web_interactions scripts only to " +
+              "from emitted events, reports one assertion per criterion and compares the run with each generated observation record. " +
+              QaScenarioAssessment.VerdictGuidance + " Use further test_web_interactions scripts only to " +
               "settle a declared criterion the scenario checks do not really measure; cite it (check(name, satisfied, evidence, { criterion: index })). " +
               "Other criteria need no live interaction evidence; judge them from the build, tests, source and smoke result."
             : WorkItemVerifications.IsDeclared(planning)

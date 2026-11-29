@@ -60,6 +60,7 @@ public sealed partial class SpecialistAgent
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
                 throw new InvalidOperationException("The retained report conflicts with the observed browser failure.");
+            if (savedReport is not null) interactions.ValidateScenarioEvidence(savedReport);
             if (standalone && savedReport is not null)
             {
                 BrowserAcceptance.Validate(input.Planning!, savedReport, prepared.SourceIdentity, browser.CompletedBuild);
@@ -91,6 +92,7 @@ public sealed partial class SpecialistAgent
                             if (browser.Pending || interactions.Pending) throw new InvalidOperationException("Browser compute is pending; finish this turn without submitting a verdict.");
                             if (browser.Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish this turn without a verdict. QA resumes automatically when compute is ready.");
                             if ((browser.Failed || interactions.Failed) && report.Passed) throw new InvalidOperationException("The exact web build failed browser checks; report its defects before requesting another build.");
+                            interactions.ValidateScenarioEvidence(report);
                             BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
                             BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
                             await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
@@ -152,6 +154,7 @@ public sealed partial class SpecialistAgent
                     "Observed commands are preserved in journal " + journal.Key + ". No approval or QA verdict was granted; escalate the harness configuration to management.");
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
             var verdict = GameQaExecution.ValidateOutcome(outcome, prepared.Commit);
+            interactions.ValidateScenarioEvidence(outcome!);
             BrowserAcceptance.Validate(input.Planning!, outcome!, prepared.SourceIdentity, browser.CompletedBuild);
             BrowserAcceptance.ValidateInteractions(outcome!, policy, interactions.SatisfiedCriteria);
             GameQaExecution.ValidateCriterionCoverage(outcome!, input.Planning!.AcceptanceCriteria);

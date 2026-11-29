@@ -115,6 +115,14 @@ public sealed class BrowserRecoveryTests
     public Task Retained_overlong_archive_key_resumes_from_QA_retry_without_duplicate_compute()
         => RunRecoveryAsync(false, "upgraded-office-rejected-key");
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("scenario-timing")]
+    [InlineData("scenario-build-mismatch")]
+    [InlineData("scenario-failed-check")]
+    [InlineData("scenario-changed-assertion")]
+    public Task Shared_scenario_receipt_controls_the_public_QA_verdict(string scenario)
+        => RunRecoveryAsync(false, scenario);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -127,6 +135,27 @@ public sealed class BrowserRecoveryTests
         var board = Guid.NewGuid();
         var package = Guid.NewGuid();
         var digest = new string('a', 64);
+        var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
+        var currentBuildContent = new string('b', 64);
+        var blocker = scenario switch
+        {
+            "scenario-build-mismatch" => "was generated for build content SHA-256",
+            "scenario-failed-check" => "The exact web build failed browser checks",
+            "scenario-changed-assertion" => "disagrees with the independent scenario contract",
+            _ => null
+        };
+        var failedScenario = scenario == "scenario-failed-check";
+        var recorded = ScenarioCapture(316, 0.5473, scenario == "scenario-build-mismatch" ? digest : currentBuildContent, true);
+        var observed = ScenarioCapture(319, failedScenario ? 0.1 : 0.5141, currentBuildContent, !failedScenario);
+        string ScenarioCapture(int count, double contrast, string build, bool passed) => JsonSerializer.Serialize(new
+        {
+            contract = 1, build, valid = true, passed, problems = Array.Empty<string>(),
+            scenarios = new[] { new { id = "visual-loop", passed, eventsTruncated = count - 1,
+                events = new[] { new { type = count == 316 ? "input" : "frame", data = new { count } } },
+                checks = new[] { new { name = "readability", criterion = 0, comparison = "atLeast",
+                    expected = count == 319 && scenario == "scenario-changed-assertion" ? 0.3 : 0.2,
+                    observed = contrast, passed, evidence = new[] { 0 } } } } }
+        }, json);
         var members = new[] { new ArtifactPackageMemberDigest(Guid.NewGuid(), Guid.NewGuid(), "brief", digest) };
         var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
             new(["Validate"], ["Boots in browser"])
@@ -149,7 +178,7 @@ public sealed class BrowserRecoveryTests
         var submissions = new Dictionary<string, (JsonElement Input, Guid Id)>();
         var buildTransfers = 0; var browserLaunches = 0; var interactionLaunches = 0; var lostReply = false;
         var upgradedOffice = scenario.StartsWith("upgraded-office", StringComparison.Ordinal);
-        var interactions = scenario.StartsWith("interaction",StringComparison.Ordinal);
+        var interactions = scenarioVerdict || scenario.StartsWith("interaction",StringComparison.Ordinal);
         var unknownUpload = false; byte[] remotePart = []; var probes=0; var repairs=0;
         var evidence = scenario=="legacy-partial" ? new byte[500000] : Encoding.UTF8.GetBytes("fixture screenshots and trace bytes");
         var legacyInjected=false;
@@ -175,7 +204,7 @@ public sealed class BrowserRecoveryTests
             .RegisterCapability<PrepareGitWorkspaceRequest, GitWorkspaceResult>(GitWorkspaceCapabilities.Prepare,
                 (_, _) => Task.FromResult(new GitWorkspaceResult(workspaceId, itemId, "/remote", repositoryId, "InternalGit", "Code", commit, "Ready", false)))
             .RegisterCapability<GitWorkspaceSyncRequest, GitWorkspaceSyncResult>(PlatformGitWorkspaceClient.SyncCapability,
-                (_, _) => Task.FromResult(new GitWorkspaceSyncResult(SourceArchive())))
+                (_, _) => Task.FromResult(new GitWorkspaceSyncResult(SourceArchive(scenarioVerdict ? recorded : null))))
             .RegisterCapability<InspectGitWorkspaceRequest, GitWorkspaceInspection>(GitWorkspaceCapabilities.Inspect,
                 (read, _) => Task.FromResult(new GitWorkspaceInspection(workspaceId, "Ready", false, [], []) {
                     History = read.IncludeHistory ? new(repositoryId, wrongHistory ? new string('c', 40) : commit, commit,
@@ -229,7 +258,7 @@ public sealed class BrowserRecoveryTests
                         throw new IOException("Fixture resumes a retained pre-upgrade evidence chunk");
                     }
                     var isBehavior=archive.ScriptSha256 is not null;var bytes=isBehavior?interactionEvidence:evidence;
-                    if(scenario.StartsWith("interaction",StringComparison.Ordinal)==isBehavior)evidenceReads++;
+                    if(interactions==isBehavior)evidenceReads++;
                     environment=environment with{Generation=environment.Generation+1};
                     var archived=new ComputeOperation(Guid.NewGuid(),environmentId,environment.Generation,"Pending",null,
                         new(Artifact:new(archive.SourceCommitSha,archive.BuildSha256,archive.Sha256,archive.Length,archive.ScriptSha256)));
@@ -282,16 +311,21 @@ public sealed class BrowserRecoveryTests
                     Assert.Contains("--cap-drop=ALL",command.Arguments);Assert.Contains("--security-opt=no-new-privileges",command.Arguments);
                     var identity=JsonDocument.Parse(command.Arguments.Last()).RootElement;
                     var fullReport=new GameQaInteractionTesting.Report(requestId,commit,
-                        identity.GetProperty("buildSha256").GetString()!,identity.GetProperty("scriptSha256").GetString()!,"Chromium fixture",true,
-                        [new("audio",true,"Real fixture browser observation")],[],new('d',64),100);
+                        identity.GetProperty("buildSha256").GetString()!,identity.GetProperty("scriptSha256").GetString()!,"Chromium fixture",!failedScenario,
+                        [new("visual observation",!failedScenario,"Real fixture browser observation", scenarioVerdict ? 0 : null)],[],new('d',64),100);
                     using(var buffer=new MemoryStream()) {
                         using(var archive=new ZipArchive(buffer,ZipArchiveMode.Create,true)){
-                            using var writer=new StreamWriter(archive.CreateEntry("result.json").Open());writer.Write(JsonSerializer.Serialize(fullReport,json));
+                            using (var writer=new StreamWriter(archive.CreateEntry("result.json").Open())) writer.Write(JsonSerializer.Serialize(fullReport,json));
+                            if (scenarioVerdict)
+                            {
+                                using var writer = new StreamWriter(archive.CreateEntry("scenarios.json").Open());
+                                writer.Write(observed);
+                            }
                         }
                         interactionEvidence=buffer.ToArray();
                     }
                     var receipt=new GameQaInteractionTesting.Receipt(requestId,commit,fullReport.BuildSha256,fullReport.ScriptSha256,
-                        fullReport.BrowserVersion,true,1,0,Convert.ToHexStringLower(SHA256.HashData(interactionEvidence)),interactionEvidence.Length);
+                        fullReport.BrowserVersion,fullReport.Passed,1,0,Convert.ToHexStringLower(SHA256.HashData(interactionEvidence)),interactionEvidence.Length);
                     if(scenario is "interaction-mismatch" or "interaction-retry")receipt=receipt with{CheckCount=2};
                     if(scenario=="interaction-corrupt-evidence")receipt=receipt with{EvidenceSha256=new('e',64)};
                     if(scenario=="interaction-wrong-script")receipt=receipt with{ScriptSha256=new('e',64)};
@@ -341,7 +375,7 @@ public sealed class BrowserRecoveryTests
                 if(scenario.EndsWith("-reply",StringComparison.Ordinal) && evidenceReads==2 && !lostEvidenceReadReply) {
                     lostEvidenceReadReply=true; throw new IOException("Lost evidence recovery submission reply after acceptance");
                 }
-                if ((interactions?behavior:browser) && !lostBeforeAcceptance && !lostReply) { lostReply = true; throw new IOException("Fixture lost submission reply after acceptance"); }
+                if (!scenarioVerdict && (interactions?behavior:browser) && !lostBeforeAcceptance && !lostReply) { lostReply = true; throw new IOException("Fixture lost submission reply after acceptance"); }
                 return Task.FromResult(operation);
             });
         var context = runtime.CreateContext();
@@ -354,7 +388,7 @@ public sealed class BrowserRecoveryTests
             ExecutionId = Guid.NewGuid(), Attempt = 1, Deadline = DateTimeOffset.UtcNow.AddMinutes(5),
             Item = JsonSerializer.SerializeToElement(new { id = itemId }, json),
             Input = JsonSerializer.SerializeToElement(input, json), PriorOutcomes = [], Evidence = [] };
-        if (scenario == "upgraded-office-rejected-key") assignment = dispatch;
+        if (scenario == "upgraded-office-rejected-key" || scenarioVerdict) assignment = dispatch;
         if (scenario is "unready-build-archive" or "unready-evidence-archive")
         {
             var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
@@ -493,6 +527,67 @@ public sealed class BrowserRecoveryTests
             Assert.Contains("Observed browser compute evidence", testing.Evidence);
             Assert.Equal(3, testing.ExecutionEvidence.Count);
             Assert.Contains("browser-artifact", await journal.ReadEvidenceAsync(default));
+            if (scenarioVerdict)
+            {
+                var behavior = new GameQaInteractionTesting(assignment, source, journal, testing, context);
+                await behavior.ScenarioTool(new GameQaBrowserScripts(assignment, source, journal, context)).InvokeAsync(new());
+                AssertCurrentWait(behavior);
+                var modelCalls = 0;
+                var comments = 0;
+                runtime.RegisterCapability<CommentOnWorkItemRequest, WorkItemComment>(WorkItemCapabilities.Comment, (_, _) =>
+                {
+                    comments++;
+                    return Task.FromResult(JsonSerializer.Deserialize<WorkItemComment>("{}")!);
+                }).RegisterCapability<CleanupGitWorkspaceRequest, GitWorkspaceCleanupResult>(GitWorkspaceCapabilities.Cleanup,
+                    (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
+                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, _) =>
+                {
+                    var prompt = request.GetRawText();
+                    var call = ++modelCalls;
+                    if (call == 1)
+                    {
+                        Assert.Contains(blocker is null ? "Observed values or event traces vary by run" :
+                            failedScenario ? "The independent browser scenario has failed checks" : blocker, prompt);
+                    }
+                    else if (call == 2)
+                        Assert.Contains(blocker!, prompt);
+                    var passed = call == 1;
+                    return Task.FromResult(JsonSerializer.SerializeToElement(new
+                    {
+                        role = "assistant",
+                        contents = new[] { new { kind = "function_call", callId = "verdict-" + call, name = "submit_qa_report",
+                            arguments = new
+                            {
+                                passed, summary = blocker is null ? "The trace varies while the same threshold passes." : "Observed the scenario blocker.",
+                                findings = passed ? Array.Empty<string>() : new[] { blocker! },
+                                validations = new[] { new GitValidationResult("browser fixture run", !failedScenario || passed, failedScenario && !passed ? 1 : 0, "Observed fixture run") },
+                                criteria = new[] { new GameQaCriterion("Boots in browser", !failedScenario || passed, "Recorded browser observation") }
+                            }
+                        } }
+                    }, json));
+                });
+                var preferences = new Dictionary<string, JsonElement>
+                {
+                    ["llmProviderId"] = JsonSerializer.SerializeToElement(Guid.NewGuid()),
+                    ["llmModel"] = JsonSerializer.SerializeToElement("fixture")
+                };
+                WorkExecutionOutcomeV1? verdict = null;
+                for (var turn = 0; turn < 8; turn++)
+                {
+                    var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                    var configured = await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
+                    Assert.True(configured.Succeeded, configured.Error);
+                    var response = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, assignment with { AttemptId = Guid.NewGuid() });
+                    Assert.True(response.Succeeded, response.Error);
+                    verdict = response.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                    if (verdict.OutcomeCode != "awaiting-compute") break;
+                }
+                Assert.True(verdict?.OutcomeCode == (blocker is null ? "passed" : "failed"), verdict?.Summary);
+                Assert.Equal(blocker is null ? 1 : 2, modelCalls);
+                Assert.Equal(1, comments);
+                Assert.Equal(1, interactionLaunches);
+                return;
+            }
             if(interactions) {
                 await File.WriteAllTextAsync(Path.Combine(source.Path,"checks.cjs"),"await page.goto(origin); check('audio', true, 'fixture browser measurement');"+
                     (scenario=="interaction-export"?"\n// "+new string('x',11600):""));
@@ -600,11 +695,16 @@ public sealed class BrowserRecoveryTests
             }
         }
 
-        static byte[] SourceArchive()
+        static byte[] SourceArchive(string? scenarioRecord)
         {
             using var output = new MemoryStream();
             using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true)) {
-                using var writer = new StreamWriter(archive.CreateEntry("src/game.js").Open()); writer.Write("source fixture");
+                using (var writer = new StreamWriter(archive.CreateEntry("src/game.js").Open())) writer.Write("source fixture");
+                if (scenarioRecord is not null)
+                {
+                    using var writer = new StreamWriter(archive.CreateEntry("docs/scenario.md").Open());
+                    writer.Write("<!-- csweet:observed:begin -->\n```json\n" + scenarioRecord + "\n```\n<!-- csweet:observed:end -->");
+                }
             }
             return output.ToArray();
         }

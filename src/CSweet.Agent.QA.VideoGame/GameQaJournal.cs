@@ -105,6 +105,8 @@ internal sealed class GameQaJournal(WorkExecutionAssignment assignment, WorkExec
         var entries=new List<object>(); var keys=ObservationKeys(index);
         foreach(var key in keys.TakeLast(24)) {
             var entry=await ReadEntryAsync(key,token); var data=JsonSerializer.Serialize(entry,Json);
+            // Historical comparison strings included verdict instructions from the old reporter.
+            if (entry.Kind == "browser-scenario-comparison") continue;
             // Full observations remain in the journal. Do not replay script bodies,
             // dependency listings or old browser results into every recovery prompt.
             entries.Add(new { observationIndex=index.Dropped+Array.IndexOf(keys,key),entry.Kind,entry.ObservedAt,
@@ -150,6 +152,8 @@ internal sealed class GameQaJournal(WorkExecutionAssignment assignment, WorkExec
         if(position<0 || position>=keys.Length || page<0)
             return new EvidencePage(false,0,0,"Choose an existing observation index and nonnegative page.");
         var entry=await ReadEntryAsync(keys[position],token);var data=JsonSerializer.Serialize(entry,Json);
+        if (entry.Kind == "browser-scenario-comparison")
+            return new EvidencePage(true,0,1,"This comparison predates the current scenario assessment. Use the independent browser result and its retained trace to assess this run.");
         var count=(data.Length+19999)/20000;
         if(page>=count)return new EvidencePage(false,page,count,"Page is outside the retained observation.");
         return new EvidencePage(true,page,count,data.Substring(page*20000,Math.Min(20000,data.Length-page*20000)));

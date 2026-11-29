@@ -110,6 +110,8 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         if (!report.Passed) return;
         if (repositories.Values.Any(r => r.Browser.Failed || r.Interactions.Failed))
             throw new InvalidOperationException("Retained exact-build browser checks failed; preserve the defects in the report.");
+        foreach (var repository in repositories.Values)
+            repository.Interactions.ValidateScenarioEvidence(report);
         BrowserAcceptance.ValidateInteractions(report, Policy,
             repositories.Values.SelectMany(r => r.Interactions.SatisfiedCriteria).ToHashSet());
         if (BrowserAcceptance.Required(input.Planning!))
