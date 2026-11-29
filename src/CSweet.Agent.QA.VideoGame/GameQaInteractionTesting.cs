@@ -17,6 +17,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 {
     private readonly GameQaBehavioralPolicy policy = policy ?? GameQaBehavioralPolicy.Unbounded;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
+    private const string RunnerVersion = "4";
     private readonly string key = StateKey(assignment, journal.Identity);
     internal static string StateKey(WorkExecutionAssignment assignment, string identity) =>
         "qa-checks:" + (assignment.Scope is "Release" or "Epic" or "Story"
@@ -35,8 +36,6 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal bool HasScript(string script) => state?.ScriptSha256 == Hash(Encoding.UTF8.GetBytes(script));
     /// <summary>The shared browser scenario script (CSweet.Agent.SDK); QA runs it unchanged as its standard first run.</summary>
     internal static string ScenarioScript => BrowserScenarios.PlaywrightScript;
-    /// <summary>The latest completed shared scenario run, compared with the author's generated observation records.</summary>
-    internal string? ScenarioNote => state?.ScenarioNote;
     internal string Evidence => state is null ? "" :
         (state.HarnessError is {} harness ? "Your latest behavioral run produced no result. This is a test-harness problem, not a product defect: " + harness :
          state.Report is {} report ?
@@ -44,8 +43,16 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             (report.ScriptError is {} error ? "\nYour test script stopped early (harness problem, not a product defect): " + error : "") +
             "\nThe exact authored test" + ((report.OmittedEvidence?.Count ?? 0) > 0 ? $" and result are retained (omitted to fit the evidence budget: {string.Join(", ", report.OmittedEvidence!)})" :
                 ", screenshot, trace and result are retained") + " in read_qa_evidence." : "") +
-        (state.ScenarioNote is {} scenarios ? "\n" + scenarios : "") +
+        (state.ScenarioAssessment is { } scenarios ? "\n" + scenarios.Note + "\n" +
+            (scenarios.Blockers.Count > 0 ? "Scenario blockers: " + string.Join("\n", scenarios.Blockers.Take(8)) + "\n" : "") +
+            QaScenarioAssessment.VerdictGuidance : "") +
         (state.Complete ? $"\nBehavioral runs used in this stage: {state.Run} of {policy.MaximumRuns}." : "");
+
+    internal void ValidateScenarioEvidence(GameQaOutcome report)
+    {
+        if (report.Passed && state?.ScenarioAssessment?.Blockers.FirstOrDefault() is { } blocker)
+            throw new InvalidOperationException(blocker);
+    }
 
     internal async Task ResumeAsync(CancellationToken token)
     {
@@ -70,7 +77,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             // The platform's exact previous failure proves admission rejected this
             // request before a compute effect. Never mutate/retry accepted terms.
             var command=PrepareCommand();
-            state=state with{Step=0,RunnerVersion="3",Request=new(state.Request!.Generation,
+            state=state with{Step=0,RunnerVersion=RunnerVersion,Request=new(state.Request!.Generation,
                 OperationKey(key,state.Run,0,state.EvidenceOffset,"output-repair:"+state.Request.Command.RequestId.ToString("N")),command)};
             await SaveAsync(token);
         }
@@ -96,8 +103,8 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                     $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. Do not start another script. "+
                     "Call submit_qa_report now from the evidence you have: pass the criteria your evidence supports, report observed defects as findings, "+
                     "and mark a criterion unverifiable (with missingEvidence) only if its evidence truly cannot be observed here."};
-            state = new(journal.Identity,source.Commit,build.BuildSha256,build.EnvironmentId!.Value,hash,script,Run:checked((state?.Run??0)+1),Cursor:state?.Cursor??0,RunnerVersion:"3",
-                CriterionResults:state?.CriterionResults);
+            state = new(journal.Identity,source.Commit,build.BuildSha256,build.EnvironmentId!.Value,hash,script,Run:checked((state?.Run??0)+1),Cursor:state?.Cursor??0,RunnerVersion:RunnerVersion,
+                CriterionResults:state?.CriterionResults,ScenarioAssessment:state?.ScenarioAssessment);
             await SaveAsync(token);
             await journal.RecordAsync("browser-check-script",testScriptPath,new {state.ScriptSha256,script},token);
         }
@@ -123,32 +130,6 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         "emitted event fails), reports one check per acceptance criterion, and compares the run with every observation record's generated " +
         "csweet:observed section in this source. It is the same runner the author's receipt used. Run it first when the ticket declares " +
         "browser interaction; it counts as one behavioral run.");
-
-    /// <summary>
-    /// Summarizes a shared scenario run and compares it with every generated observation record in the source, so each
-    /// failed check and each difference from the record reaches the verdict in one round.
-    /// </summary>
-    internal static string DescribeScenarios(ScenarioCapture capture, string sourceRoot)
-    {
-        var text = new StringBuilder("Shared browser scenario run on this exact build (judged by the runner, not the page): ")
-            .Append(BrowserScenarios.Summarize(capture, 5000));
-        var records = ScenarioRecords(sourceRoot);
-        if (records.Count == 0)
-            text.Append("\nNo observation record in this source has a generated csweet:observed section. If a criterion asks for a record of a run, " +
-                "its measured values were written by hand: compare them with this run.");
-        foreach (var (path, recorded) in records)
-        {
-            var differences = BrowserScenarios.Compare(capture, recorded, 20);
-            text.Append($"\nRecord {path}: ").Append(differences.Count == 0
-                ? "its generated section matches this run."
-                : "its generated section differs from this run: " + string.Join(" ", differences));
-        }
-        text.Append("\nReport every failed scenario check and every record difference as findings in this verdict; do not spend another run re-asking them. " +
-            "Also judge whether each check really measures its criterion from emitted events (not from the plan or configuration), and " +
-            "whether hand-written prose in a record contradicts its generated section.");
-        var value = text.ToString();
-        return value.Length <= 9000 ? value : value[..8997] + "...";
-    }
 
     /// <summary>Observation records with a generated scenario section, bounded and skipping dependency and output trees.</summary>
     internal static IReadOnlyList<(string Path, ScenarioCapture Capture)> ScenarioRecords(string sourceRoot)
@@ -266,10 +247,10 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             environment=await context.Platform.Compute.ReadAsync(state.EnvironmentId,token);
         }
         if(environment.State!="ready" && state.Step!=2)return;
-        if(state.Step==1 && state.RunnerVersion!="3") {
+        if(state.Step==1 && state.RunnerVersion!=RunnerVersion) {
             // An older prepare may have completed just before the package update.
             // Refresh only wrapper files before submitting any test, with new keys.
-            state=state with{Step=0,RunnerVersion="3"};await SaveAsync(token);
+            state=state with{Step=0,RunnerVersion=RunnerVersion};await SaveAsync(token);
         }
         if(state.Step==2) {
             var bytes = await transfer.ReadAsync(environment, new(state.Commit, state.BuildSha256, state.Manifest!.EvidenceSha256,
@@ -289,25 +270,27 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                 results[check.Criterion!.Value]=new(check.Criterion.Value,check.Satisfied && report.ScriptError is null,state.Run);
             if(report.Passed!=state.Manifest.Passed||report.Checks.Count!=state.Manifest.CheckCount||report.Errors.Count!=state.Manifest.ErrorCount||
                 report.BrowserVersion!=state.Manifest.BrowserVersion)throw GameQaDefects.Agent("Full behavioral assertions differ from their compute receipt.");
-            string? scenarioNote=null;
-            if(zip.Entries.SingleOrDefault(e=>e.FullName=="scenarios.json") is {} scenarios) {
+            var assessment=state.ScenarioAssessment;
+            if(state.Script == ScenarioScript && zip.Entries.SingleOrDefault(e=>e.FullName=="scenarios.json") is {} scenarios) {
                 if(scenarios.Length is <1 or >2*1024*1024)throw new InvalidOperationException("The scenario evaluation exceeds its verified bound.");
                 await using var scenarioStream=scenarios.Open();
                 using var scenarioReader=new StreamReader(scenarioStream);
                 var capture=BrowserScenarios.ReadEvaluation(await scenarioReader.ReadToEndAsync(token));
-                scenarioNote=capture is null?"The shared scenario run attached an evaluation QA could not read.":DescribeScenarios(capture,source.Path);
-                await journal.RecordAsync("browser-scenario-comparison","Shared scenario run compared with generated observation records",new{scenarioNote},token);
+                assessment=capture is null
+                    ? new QaScenarioAssessment("The shared scenario run attached an unreadable evaluation.", ["The independent browser scenario evaluation could not be read."])
+                    : QaScenarioAssessment.Review(capture,source.Path);
+                await journal.RecordAsync("browser-scenario-assessment","Shared scenario run compared with generated observation records",assessment,token);
             }
             await journal.RecordAsync("browser-check-result","Independent exact-build Playwright assertions",report,token);
             await journal.RecordAsync("browser-check-artifact","evidence.zip (retained artifact; authored test, screenshot, trace, result)",
                 new{ArtifactId=transfer.OperationId,state.Manifest.EvidenceSha256,state.Manifest.EvidenceBytes},token);
-            state=state with{Report=report,Complete=true,Step=3,CriterionResults=results.Values.OrderBy(x=>x.Index).ToArray(),ScenarioNote=scenarioNote};await SaveAsync(token);Pending=false;return;
+            state=state with{Report=report,Complete=true,Step=3,CriterionResults=results.Values.OrderBy(x=>x.Index).ToArray(),ScenarioAssessment=assessment};await SaveAsync(token);Pending=false;return;
         }
         var command=state.Step switch {
             0=>PrepareCommand(),
             1=>RunCommand(),
             _=>throw new InvalidOperationException("Unknown behavioral compute step.")};
-        var next=new Request(environment.Generation,OperationKey(key,state.Run,state.Step,state.EvidenceOffset,"v3"),command);
+        var next=new Request(environment.Generation,OperationKey(key,state.Run,state.Step,state.EvidenceOffset,RunnerVersion),command);
         state=state with{Request=next};await SaveAsync(token);
         var submitted=await SubmitAsync(next,token);state=state with{OperationId=submitted.Id};await SaveAsync(token);
     }
@@ -427,7 +410,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     }
     internal sealed record State(string Identity,string Commit,string BuildSha256,Guid EnvironmentId,string ScriptSha256,string Script,
         int Run=1,int Cursor=0,int Step=0,Request? Request=null,Guid? OperationId=null,Report? Report=null,int EvidenceOffset=0,bool Complete=false,Receipt? Manifest=null,string? RunnerVersion=null,int EvidenceReadRecoveries=0,
-        string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,string? ScenarioNote=null);
+        string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,QaScenarioAssessment? ScenarioAssessment=null);
     /// <summary>The most recent assertion about one acceptance criterion in this stage.</summary>
     internal sealed record CriterionResult(int Index,bool Satisfied,int Run);
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);

@@ -50,13 +50,11 @@ public sealed class ScenarioContractTests
         {
             File.WriteAllText(Path.Combine(root, "spike-notes", "observation.md"), Record);
             File.WriteAllText(Path.Combine(root, "node_modules", "pkg", "README.md"), Record); // dependency trees are skipped
-            var note = GameQaInteractionTesting.DescribeScenarios(BrowserScenarios.ReadEvaluation(Run)!, root);
-            Assert.Contains("FAILED adjacent (criterion 1): expected true (equals), observed false", note);
-            Assert.Contains("Record spike-notes/observation.md: its generated section differs from this run", note);
-            Assert.Contains("shortChain/adjacent: observed false here, true in the record", note);
-            Assert.Contains("event 0 is brick.hit {\"col\":0,\"row\":2} here", note);
-            Assert.DoesNotContain("node_modules", note);
-            Assert.Contains("Report every failed scenario check and every record difference", note);
+            var review = QaScenarioAssessment.Review(BrowserScenarios.ReadEvaluation(Run)!, root);
+            Assert.Contains("FAILED adjacent (criterion 1): expected true (equals), observed false", review.Note);
+            Assert.Contains(review.Blockers, finding => finding.Contains("Record spike-notes/observation.md disagrees"));
+            Assert.Contains(review.Blockers, finding => finding.Contains("shortChain/adjacent: failed here, passed in the record"));
+            Assert.DoesNotContain(review.Blockers, finding => finding.Contains("node_modules"));
         }
         finally { Directory.Delete(root, true); }
     }
@@ -69,8 +67,8 @@ public sealed class ScenarioContractTests
         try
         {
             File.WriteAllText(Path.Combine(root, "notes.md"), "# Notes\nAll scenarios pass.");
-            var note = GameQaInteractionTesting.DescribeScenarios(BrowserScenarios.ReadEvaluation(Run)!, root);
-            Assert.Contains("No observation record in this source has a generated csweet:observed section", note);
+            var review = QaScenarioAssessment.Review(BrowserScenarios.ReadEvaluation(Run)!, root);
+            Assert.Contains("No observation record in this source has a generated csweet:observed section", review.Note);
         }
         finally { Directory.Delete(root, true); }
     }
