@@ -36,11 +36,11 @@ public sealed partial class SpecialistAgent
             var input = assignment.Input.Deserialize<WorkExecutionInputV1>(new JsonSerializerOptions(JsonSerializerDefaults.Web))!;
             await using var workspace = await DeliveryCandidateWorkspace.MaterializeAsync(assignment, context, token);
             var journal = new GameQaJournal(assignment, input, candidate.Digest, context.Platform);
-            var browsers = new DeliveryScopeBrowserTools(assignment, input, context);
+            var browsers = new DeliveryScopeBrowserTools(assignment, input, context, LocalQaBrowser.ExecuteAsync);
             await browsers.InitializeAsync(workspace, token);
             if (browsers.Pending) return AgentWorkResult.Success(browsers.WaitOutcome());
             // Missing browser compute is infrastructure: wait without a model call or verdict.
-            var unavailable = browsers.Unavailable ?? (BrowserAcceptance.Required(input.Planning!) && !browsers.HasCompletedBuild
+            var unavailable = browsers.Unavailable ?? (browsers.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && !browsers.HasCompletedBuild
                 ? await BrowserComputeReadiness.UnavailableReasonAsync(assignment.WorkstreamId, context, token) : null);
             if (unavailable is not null) return AgentWorkResult.Success(BrowserComputeReadiness.WaitOutcome(assignment, unavailable));
             await using var shell = GameQaHarness.CreateShell(workspace.Path);

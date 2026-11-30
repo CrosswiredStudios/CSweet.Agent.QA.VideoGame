@@ -18,7 +18,7 @@ public sealed class SavedDraftContinuationTests
         var json=new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var repository=Guid.NewGuid();var commit=new string('a',40);var project=Guid.NewGuid();
         var candidate=new WorkDeliveryCandidate(new string('d',64),1,[new(repository,"source","target",commit,commit,commit)],[]);
-        var input=new WorkExecutionInputV1(project,null,1,new(["Validate"],["Chromium canvas renders"]));
+        var input=new WorkExecutionInputV1(project,null,1,new(["Validate"],["Chromium canvas renders"], [LocalQaBrowser.ExternalComputeConstraint]));
         var assignment=JsonSerializer.Deserialize<WorkExecutionAssignment>("{}")! with {ExecutionId=Guid.NewGuid(),StageExecutionId=Guid.NewGuid(),
             AttemptId=Guid.NewGuid(),Scope="Release",StageKey="quality",DeliveryPlanId=Guid.NewGuid(),WorkstreamId=project,
             Candidate=candidate,AgentInstallationId=Guid.NewGuid(),Input=JsonSerializer.SerializeToElement(input,json)};

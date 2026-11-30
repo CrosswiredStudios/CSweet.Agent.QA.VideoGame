@@ -1,16 +1,18 @@
 const fs = require('node:fs/promises');
 const crypto = require('node:crypto');
-const { chromium } = require('/opt/browser/node_modules/playwright');
-const { serverFor } = require('/opt/browser/runner.cjs');
+const path = require('node:path');
+const local = process.env.CSWEET_QA_LOCAL_BROWSER === '1';
+const buildRoot = local ? path.join(process.cwd(), 'build') : '/tmp/build';
+const evidenceRoot = local ? path.join(process.cwd(), 'evidence') : '/evidence';
+const { serverFor, openBrowser, blockWebSockets } = local ? require('./qa-local-browser.cjs') : require('/opt/browser/runner.cjs');
 const { allowedRequest } = require('./qa-request-policy.cjs');
 
-// This runner and the independently authored test execute only inside the isolated,
-// network-disabled browser container. Neither receives host credentials or paths.
+// The runner serves only the exact static build extracted by the QA harness or compute worker.
 async function run(request) {
-  const script = await fs.readFile('/checks/test.cjs', 'utf8');
+  const script = await fs.readFile(local ? path.join(process.cwd(), 'test.cjs') : '/checks/test.cjs', 'utf8');
   if (crypto.createHash('sha256').update(script).digest('hex') !== request.scriptSha256)
     throw Error('QA test script digest mismatch');
-  const server = serverFor('/tmp/build');
+  const server = serverFor(buildRoot);
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const origin = `http://127.0.0.1:${server.address().port}`;
   let browser;
@@ -18,15 +20,16 @@ async function run(request) {
   const report = { ...request, browserVersion: '', passed: false, checks, errors };
   const recordError = value => { if (errors.length < 12) errors.push(String(value).slice(0, 300)); };
   try {
-    browser = await chromium.launch({ headless: true, args: ['--no-sandbox', '--use-gl=angle',
+    browser = local ? await openBrowser() : await require('/opt/browser/node_modules/playwright').chromium.launch({ headless: true, args: ['--no-sandbox', '--use-gl=angle',
       '--use-angle=swiftshader', '--enable-unsafe-swiftshader', '--autoplay-policy=no-user-gesture-required'] });
     report.browserVersion = browser.version();
     const context = await browser.newContext({ viewport: { width: 1280, height: 720 }, serviceWorkers: 'block' });
     await context.route('**/*', route => {
-      if (allowedRequest(route.request().url(), origin)) return route.continue();
+      if (allowedRequest(route.request().url(), origin, buildRoot)) return route.continue();
       recordError('External request blocked: ' + route.request().url());
       return route.abort('blockedbyclient');
     });
+    if (local) await blockWebSockets(context, recordError);
     await context.tracing.start({ screenshots: true, snapshots: true, sources: false });
     const page = await context.newPage();
     page.setDefaultTimeout(3000);
@@ -57,24 +60,25 @@ async function run(request) {
       const text = JSON.stringify(value);
       if (name !== 'scenarios' || typeof text !== 'string' || text.length > 2 * 1024 * 1024)
         throw Error("attach accepts only 'scenarios' with up to 2 MiB of JSON.");
-      await fs.writeFile('/evidence/scenarios.json', text);
+      await fs.writeFile(path.join(evidenceRoot, 'scenarios.json'), text);
     };
     try {
       // QA may inspect and drive Playwright in this container. It must load the
       // production bundle from origin; scripts are retained for independent review.
       const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', script)(page, context, origin, check, attach);
+      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', script)(
+        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href);
     } catch (error) {
       // The authored test failing is a harness problem, not an application defect; page errors stay in errors.
       report.scriptError = String(error?.message ?? error).slice(0, 600);
     }
     finally {
-      try { await page.screenshot({ path: '/evidence/final.png', timeout: 2000 }); }
+      try { await page.screenshot({ path: path.join(evidenceRoot, 'final.png'), timeout: 2000 }); }
       catch (error) {
         report.omittedEvidence = ['final.png'];
         report.captureWarning = String(error?.message ?? error).slice(0, 300);
       }
-      await context.tracing.stop({ path: '/evidence/trace.zip' });
+      await context.tracing.stop({ path: path.join(evidenceRoot, 'trace.zip') });
       await context.close();
     }
     if (!checks.length && !report.scriptError) report.scriptError = 'The test recorded no checks.';
@@ -85,8 +89,8 @@ async function run(request) {
     if (browser) await browser.close();
     await new Promise(resolve => server.close(resolve));
   }
-  await fs.writeFile('/evidence/test.cjs', script);
-  await fs.writeFile('/evidence/result.json', JSON.stringify(report));
+  await fs.writeFile(path.join(evidenceRoot, 'test.cjs'), script);
+  await fs.writeFile(path.join(evidenceRoot, 'result.json'), JSON.stringify(report));
 }
 
 if (require.main === module) run(JSON.parse(process.argv[2])).catch(error => {

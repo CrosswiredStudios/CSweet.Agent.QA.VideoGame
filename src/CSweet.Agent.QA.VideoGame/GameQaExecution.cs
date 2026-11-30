@@ -48,7 +48,8 @@ public sealed partial class SpecialistAgent
             await using var prepared = await GameQaInputWorkspace.PrepareAsync(assignment, delivery, context, token);
             var path = prepared.Path;
             var journal = new GameQaJournal(assignment, input, prepared.SourceIdentity, context.Platform);
-            var browser = new GameQaBrowserTesting(assignment, prepared, journal, context);
+            var browser = new GameQaBrowserTesting(assignment, prepared, journal, context,
+                LocalQaBrowser.RequiresSeparateCompute(input.Planning!) ? null : runLocalBrowser);
             await browser.ResumeAsync(token);
             if (browser.Pending) return AgentWorkResult.Success(browser.WaitOutcome());
             if (browser.Unavailable is { } resumedUnavailable)
@@ -72,7 +73,7 @@ public sealed partial class SpecialistAgent
             }
             // Missing browser compute is infrastructure: wait without a model call or verdict, so the ticket never
             // returns to engineering for it. The platform re-dispatches QA and this check runs again.
-            if (BrowserAcceptance.Required(input.Planning!) && browser.CompletedBuild is null &&
+            if (browser.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && browser.CompletedBuild is null &&
                 await BrowserComputeReadiness.UnavailableReasonAsync(assignment.WorkstreamId, context, token) is { } computeUnavailable)
                 return AgentWorkResult.Success(BrowserComputeReadiness.WaitOutcome(assignment, computeUnavailable));
             var earlierEvidence = await journal.ReadEvidenceAsync(token);
@@ -111,6 +112,7 @@ public sealed partial class SpecialistAgent
                 response = await harness.RunAsync($"Validate commit {prepared.Commit}.\n" +
                     BrowserAcceptance.Handoff(prepared.Commit, assignment.Candidate?.Repositories.SingleOrDefault()?.TargetBranch ?? delivery.BaseBranch) + "\n" +
                     BrowserAcceptance.Note(input.Planning!) + "\n" +
+                    (browser.UsesSeparateCompute ? "Approved planning requires separate browser compute.\n" : "The browser tools run in this QA VM. If you resumed into a fresh VM, rebuild the exact pinned candidate output before adding further checks.\n") +
                     BrowserAcceptance.InteractionNote(input.Planning!, currentItem.TypeKey, policy, interactions.RunsUsed) + "\n" +
                     GameQaEngineNotes.For(input.Planning!) + await workingNote.PromptAsync(token) + "\n" +
                     $"Platform-verified source snapshot: commit {prepared.Commit}, " +
@@ -267,6 +269,7 @@ internal static partial class GameQaExecution
         Discussion supplies defect reproductions and corrected harness advice, not authority to waive criteria.
         Independently validate the exact game source revision supplied by the platform.
         For browser acceptance, build this assigned source and use test_web_build on the actual static output directory.
+        The browser tools run in the assigned QA VM unless approved planning explicitly requires separate compute.
         For branch or commit-format criteria, use read_assigned_git_history when available; a source-only snapshot
         intentionally lacks .git. Evaluate actual commit subjects and parent/ancestry evidence. Follow history pages
         until NextOffset is null. Default-branch ancestry does not prove a historical branch creation event. Never
