@@ -124,6 +124,12 @@ public sealed class BrowserRecoveryTests
     public Task Shared_scenario_receipt_controls_the_public_QA_verdict(string scenario)
         => RunRecoveryAsync(false, scenario);
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-smoke")]
+    [InlineData("local-scenario")]
+    public Task Browser_QA_uses_the_assigned_VM_with_no_compute_calls_and_redelivery_keeps_one_verdict(string scenario)
+        => RunRecoveryAsync(false, scenario);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -137,6 +143,8 @@ public sealed class BrowserRecoveryTests
         var package = Guid.NewGuid();
         var digest = new string('a', 64);
         var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
+        var local = scenario.StartsWith("local-", StringComparison.Ordinal);
+        var localScenario = scenario == "local-scenario";
         var missingPrecondition = scenario == "scenario-precondition";
         var currentBuildContent = new string('b', 64);
         var blocker = scenario switch
@@ -160,9 +168,9 @@ public sealed class BrowserRecoveryTests
         }, json);
         var members = new[] { new ArtifactPackageMemberDigest(Guid.NewGuid(), Guid.NewGuid(), "brief", digest) };
         var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
-            new(["Validate"], ["Boots in browser"])
+            new(["Validate"], ["Boots in browser"], local ? null : [LocalQaBrowser.ExternalComputeConstraint])
             {
-                Verifications = scenarioVerdict ? [new(WorkItemVerificationKinds.BrowserSmoke),
+                Verifications = scenarioVerdict || localScenario ? [new(WorkItemVerificationKinds.BrowserSmoke),
                     new(WorkItemVerificationKinds.BrowserInteraction) { CriterionIndexes = [0] }] :
                     [new(WorkItemVerificationKinds.BrowserSmoke)],
                 ArtifactPackageDigest = new(package, 1, ArtifactPackageDigestCalculator.Calculate(package, 1, members),
@@ -180,6 +188,7 @@ public sealed class BrowserRecoveryTests
         var operations = new Dictionary<Guid, ComputeOperation>();
         var artifacts = new Dictionary<Guid, byte[]>();
         var submissions = new Dictionary<string, (JsonElement Input, Guid Id)>();
+        var computeCalls = 0;
         var buildTransfers = 0; var browserLaunches = 0; var interactionLaunches = 0; var lostReply = false;
         var upgradedOffice = scenario.StartsWith("upgraded-office", StringComparison.Ordinal);
         var interactions = scenarioVerdict || scenario.StartsWith("interaction",StringComparison.Ordinal);
@@ -215,10 +224,12 @@ public sealed class BrowserRecoveryTests
                         new('b', 40), "work/assigned", "main", new('b', 40), true,
                         [new(commit, [new string('b', 40)], "feat(task): source fixture", false)], null) : null }))
             .RegisterCapability<ProvisionComputeRequest, ComputeEnvironment>(ComputeCapabilities.Provision, (_, _) => {
+                computeCalls++;
                 if (!preparationReady && scenario == "unready-provision") throw new UnauthorizedAccessException("Compute admission denied.");
                 return Task.FromResult(!preparationReady && scenario == "unready-empty-identity" ? environment with { Id = Guid.Empty } : environment);
             })
             .RegisterCapability<JsonElement, JsonElement>(ComputeCapabilities.Read, (request, cancellation) => {
+                computeCalls++;
                 if(request.TryGetProperty("artifactId",out var artifactId)) {
                     var artifact=operations[artifactId.GetGuid()].Result!.Artifact!;var bytes=artifacts[artifactId.GetGuid()];var offset=request.GetProperty("offset").GetInt32();
                     return Task.FromResult(JsonSerializer.SerializeToElement(new ComputeEvidencePage(artifactId.GetGuid(),artifact.Sha256,artifact.Length,offset,
@@ -237,6 +248,7 @@ public sealed class BrowserRecoveryTests
                 return Task.FromResult(JsonSerializer.SerializeToElement(result, json));
             })
             .RegisterCapability<JsonElement, ComputeOperation>(ComputeCapabilities.Execute, (request, _) => {
+                computeCalls++;
                 var key = request.GetProperty("idempotencyKey").GetString()!;
                 Assert.InRange(key.Length, 1, 128);
                 if (submissions.TryGetValue(key, out var retained)) {
@@ -409,6 +421,103 @@ public sealed class BrowserRecoveryTests
         }
         var root = PlatformGitWorkspaceClient.LocalWorkspacePath(workspaceId);
         try {
+            if (local)
+            {
+                var launches = new List<LocalBrowserRun>();
+                var commentKeys = new HashSet<string>();
+                var comments = 0;
+                var calls = 0;
+                runtime.RegisterCapability<CommentOnWorkItemRequest, WorkItemComment>(WorkItemCapabilities.Comment, (request, _) =>
+                {
+                    comments++;
+                    commentKeys.Add(request.IdempotencyKey!);
+                    return Task.FromResult(JsonSerializer.Deserialize<WorkItemComment>("{}")!);
+                }).RegisterCapability<CleanupGitWorkspaceRequest, GitWorkspaceCleanupResult>(GitWorkspaceCapabilities.Cleanup,
+                    (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
+                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (_, _) =>
+                {
+                    var call = ++calls;
+                    if (call == 1)
+                    {
+                        Directory.CreateDirectory(Path.Combine(root, "dist"));
+                        File.WriteAllText(Path.Combine(root, "dist", "index.html"), "<canvas></canvas>");
+                        return Tool("test_web_build", new { buildDirectory = "dist", viewportWidths = new[] { 1280 }, requireWebGl = false });
+                    }
+                    if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
+                    return Tool("submit_qa_report", new
+                    {
+                        passed = true, summary = "Independent Chromium run observed the candidate.",
+                        findings = Array.Empty<string>(),
+                        validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "Observed visible canvas") },
+                        criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
+                    });
+
+                    Task<JsonElement> Tool(string name, object arguments) => Task.FromResult(JsonSerializer.SerializeToElement(new
+                    {
+                        role = "assistant",
+                        contents = new[] { new { kind = "function_call", callId = "local-" + call, name, arguments } }
+                    }, json));
+                });
+                var preferences = new Dictionary<string, JsonElement>
+                {
+                    ["llmProviderId"] = JsonSerializer.SerializeToElement(Guid.NewGuid()),
+                    ["llmModel"] = JsonSerializer.SerializeToElement("fixture")
+                };
+                SpecialistAgent Agent() => new((run, _) =>
+                {
+                    launches.Add(run);
+                    Assert.Equal(commit, run.Commit);
+                    Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(run.Build)), run.BuildHash);
+                    object result = run.Script is null
+                        ? new GameQaBrowserTesting.BrowserReport(run.RequestId, commit, run.BuildHash, "Chromium fixture", true,
+                            [new(1280, 720, true, true, false, [])], "", 0)
+                        : new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", true,
+                            [new("canvas", true, "Observed visible canvas", 0)], [], "", 0);
+                    using var buffer = new MemoryStream();
+                    using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
+                    {
+                        using (var writer = new StreamWriter(archive.CreateEntry("result.json").Open()))
+                            writer.Write(JsonSerializer.Serialize(result, json));
+                        using (var writer = new StreamWriter(archive.CreateEntry("trace.zip").Open()))
+                            writer.Write("fixture trace");
+                        if (run.Script is not null)
+                        {
+                            using var writer = new StreamWriter(archive.CreateEntry("scenarios.json").Open());
+                            writer.Write(observed);
+                        }
+                    }
+                    return Task.FromResult(new LocalBrowserResult(buffer.ToArray()));
+                });
+                var host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                var configured = await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
+                Assert.True(configured.Succeeded, configured.Error);
+                var waiting = new WorkExecutionOutcomeV1(dispatch.StageExecutionId, Guid.NewGuid(), WorkExecutionDispositions.Completed,
+                    "awaiting-compute-preparation", "The previous QA version waited for an Office workspace.",
+                    JsonSerializer.SerializeToElement(new { reason = "office_compute_capacity_unavailable" }), [], []);
+                var retry = dispatch with { PriorOutcomes = [waiting] };
+                var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.True(reply.Succeeded, reply.Error);
+                var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                Assert.True(verdict.OutcomeCode == "passed", verdict.Summary);
+                Assert.Contains(verdict.Evidence, item => item.Kind == "qa-runtime-browser" && item.Value.Contains(launches[0].BuildHash));
+                Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
+                Assert.Equal(localScenario ? 2 : 1, launches.Count);
+                if (localScenario)
+                {
+                    Assert.Equal(GameQaInteractionTesting.ScenarioScript, launches[1].Script);
+                    Assert.Equal(launches[0].BuildHash, launches[1].BuildHash);
+                }
+                host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.True(reply.Succeeded, reply.Error);
+                Assert.Equal(verdict.AttemptId, reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!.AttemptId);
+                Assert.Equal(localScenario ? 2 : 1, launches.Count);
+                Assert.Single(commentKeys);
+                Assert.Equal(1, comments);
+                Assert.Equal(0, computeCalls);
+                Assert.Empty(submissions);
+                return;
+            }
             await using var source = await GameQaInputWorkspace.PrepareAsync(assignment, delivery, context, default);
             Directory.CreateDirectory(Path.Combine(source.Path, "dist"));
             await File.WriteAllTextAsync(Path.Combine(source.Path, "dist", "index.html"), "<canvas></canvas>");

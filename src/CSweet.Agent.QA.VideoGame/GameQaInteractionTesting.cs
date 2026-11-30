@@ -17,13 +17,13 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 {
     private readonly GameQaBehavioralPolicy policy = policy ?? GameQaBehavioralPolicy.Unbounded;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private const string RunnerVersion = "5";
+    private const string RunnerVersion = "6";
     internal const string ProbeGuidance =
         "Assert a reaction only after input or an observed event reaches its prerequisite. " +
         "If the probe never reaches that prerequisite, record what happened as check(name, false, evidence, { criterion: index, kind: 'inconclusive' }). " +
         "An inconclusive probe does not establish a pass and leaves prior evidence for that criterion intact. " +
         "A reaction that fails after its prerequisite is observed remains a failed assertion.";
-    private readonly string key = StateKey(assignment, journal.Identity);
+    private readonly string key = StateKey(assignment, journal.Identity) + (browser.UsesSeparateCompute ? "" : ":local");
     internal static string StateKey(WorkExecutionAssignment assignment, string identity) =>
         "qa-checks:" + (assignment.Scope is "Release" or "Epic" or "Story"
             ? "delivery:" + assignment.ExecutionId.ToString("N") : assignment.StageExecutionId.ToString("N")) + ":" + identity;
@@ -63,6 +63,12 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     {
         state = (await context.Platform.ReadOperatingStateAsync<State>(key,token))?.Payload;
         if(state is null)return;
+        if (!browser.UsesSeparateCompute)
+        {
+            ValidateBinding();
+            if (!state.Complete) throw GameQaDefects.Agent("Retained local Chromium evidence is incomplete.");
+            return;
+        }
         var recovered=false;
         if(CanRecoverRejectedOutput(state,assignment)||CanRecoverRejectedKey(state,assignment))recovered=true;
         if(!recovered && !state.Complete && FollowsBlockedAttempt(assignment)) {
@@ -101,6 +107,13 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         await source.VerifyAsync(assignment,context,token);
         var script = await ReadScriptAsync(source.Path,testScriptPath,token);
         var hash = Hash(Encoding.UTF8.GetBytes(script));
+        if (!browser.UsesSeparateCompute)
+        {
+            var draft = await journal.ReadScriptDraftsAsync(token);
+            if (!draft.Any(entry => entry.Kind == "browser-test-script" &&
+                entry.Result.TryGetProperty("script", out var savedScript) && savedScript.GetString() == script))
+                throw new InvalidOperationException("Save the independent script with save_browser_test_script before executing it in the assigned QA VM.");
+        }
         if(state is null || state.ScriptSha256!=hash) {
             if(state is {Complete:false})throw new InvalidOperationException("Resume the existing behavioral test before starting another.");
             if((state?.Run??0)>=policy.MaximumRuns)
@@ -108,17 +121,33 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                     $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. Do not start another script. "+
                     "Call submit_qa_report now from the evidence you have: pass the criteria your evidence supports, report observed defects as findings, "+
                     "and mark a criterion unverifiable (with missingEvidence) only if its evidence truly cannot be observed here."};
-            state = new(journal.Identity,source.Commit,build.BuildSha256,build.EnvironmentId!.Value,hash,script,Run:checked((state?.Run??0)+1),Cursor:state?.Cursor??0,RunnerVersion:RunnerVersion,
-                CriterionResults:state?.CriterionResults,ScenarioAssessment:state?.ScenarioAssessment);
+            var next = new State(journal.Identity, source.Commit, build.BuildSha256, build.EnvironmentId ?? Guid.Empty, hash, script,
+                Run: checked((state?.Run ?? 0) + 1), Cursor: state?.Cursor ?? 0, RunnerVersion: RunnerVersion,
+                CriterionResults: state?.CriterionResults, ScenarioAssessment: state?.ScenarioAssessment);
+            if (!browser.UsesSeparateCompute)
+            {
+                var requestId = Guid.NewGuid();
+                var local = await browser.RunLocalInteractionAsync(requestId, script, hash, policy.CriterionCount, token);
+                using var zip = new ZipArchive(new MemoryStream(local.Evidence, writable: false), ZipArchiveMode.Read);
+                var report = await LocalQaBrowser.ReadReportAsync<Report>(zip, token);
+                report = report with { EvidenceSha256 = local.Hash, EvidenceBytes = local.Evidence.Length };
+                ValidateReport(report, next, requestId);
+                await journal.RecordAsync("browser-check-artifact", "evidence.zip (assigned QA VM; authored test, screenshot, trace and result)",
+                    new { report.EvidenceSha256, report.EvidenceBytes, archiveBase64 = Convert.ToBase64String(local.Evidence) }, token);
+                state = await CompleteReportAsync(next, report, zip, token);
+                await SaveAsync(token);
+                return new { pending = false, budgetSpent = false, evidence = Evidence, instruction = CompletedInstruction() };
+            }
+            state = next;
             await SaveAsync(token);
             await journal.RecordAsync("browser-check-script",testScriptPath,new {state.ScriptSha256,script},token);
         }
         ValidateBinding();
-        await AdvanceAsync(token);
+        if (browser.UsesSeparateCompute) await AdvanceAsync(token);
         if(Pending)onPending?.Invoke();
         return new {pending=Pending,budgetSpent=false,evidence=Evidence,instruction=Pending ?
             "Finish the turn without a verdict; compute events resume QA. Do not poll." : CompletedInstruction()};
-    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. Existing untracked UTF-8 scripts inside this workspace also work. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or file:///tmp/build/<relative-output-file> for local-file delivery of this same extracted build. File access outside /tmp/build and external origins remain denied. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. Do not mock browser APIs or hard-code success. Node module access is inside the isolated, network-disabled compute container only. Runtime budget is 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
+    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
 
     /// <summary>
     /// run_scenario_contract: saves the shared scenario script as an ordinary source-bound draft (so continuation restores
@@ -177,7 +206,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     {
         var build=browser.CompletedBuild;
         if(state is null || build is null || state.Identity!=journal.Identity || state.Commit!=source.Commit ||
-            state.BuildSha256!=build.BuildSha256 || state.EnvironmentId!=build.EnvironmentId ||
+            state.BuildSha256!=build.BuildSha256 || state.EnvironmentId!=(build.EnvironmentId ?? Guid.Empty) ||
             state.ScriptSha256!=Hash(Encoding.UTF8.GetBytes(state.Script)) || Encoding.UTF8.GetByteCount(state.Script)>12000 ||
             state.Run <1 || state.Step is <0 or >3 || state.EvidenceOffset < 0)
             throw GameQaDefects.Agent("Behavioral checks no longer bind the exact source, build, script and compute environment.");
@@ -270,26 +299,12 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             var report=await JsonSerializer.DeserializeAsync<Report>(resultStream,Json,token)??throw new InvalidOperationException("Missing full behavioral report.");
             report=report with{EvidenceSha256=state.Manifest.EvidenceSha256,EvidenceBytes=state.Manifest.EvidenceBytes};
             ValidateReport(report,state,state.Manifest.RequestId);
-            var results=(state.CriterionResults??[]).ToDictionary(x=>x.Index);
-            foreach(var check in report.Checks.Where(c=>c.Criterion is not null && c.Kind is not ("observation" or "inconclusive")))
-                results[check.Criterion!.Value]=new(check.Criterion.Value,check.Satisfied && report.ScriptError is null,state.Run);
             if(report.Passed!=state.Manifest.Passed||report.Checks.Count!=state.Manifest.CheckCount||report.Errors.Count!=state.Manifest.ErrorCount||
                 report.BrowserVersion!=state.Manifest.BrowserVersion)throw GameQaDefects.Agent("Full behavioral assertions differ from their compute receipt.");
-            var assessment=state.ScenarioAssessment;
-            if(state.Script == ScenarioScript && zip.Entries.SingleOrDefault(e=>e.FullName=="scenarios.json") is {} scenarios) {
-                if(scenarios.Length is <1 or >2*1024*1024)throw new InvalidOperationException("The scenario evaluation exceeds its verified bound.");
-                await using var scenarioStream=scenarios.Open();
-                using var scenarioReader=new StreamReader(scenarioStream);
-                var capture=BrowserScenarios.ReadEvaluation(await scenarioReader.ReadToEndAsync(token));
-                assessment=capture is null
-                    ? new QaScenarioAssessment("The shared scenario run attached an unreadable evaluation.", ["The independent browser scenario evaluation could not be read."])
-                    : QaScenarioAssessment.Review(capture,source.Path);
-                await journal.RecordAsync("browser-scenario-assessment","Shared scenario run compared with generated observation records",assessment,token);
-            }
-            await journal.RecordAsync("browser-check-result","Independent exact-build Playwright assertions",report,token);
             await journal.RecordAsync("browser-check-artifact","evidence.zip (retained artifact; authored test, screenshot, trace, result)",
                 new{ArtifactId=transfer.OperationId,state.Manifest.EvidenceSha256,state.Manifest.EvidenceBytes},token);
-            state=state with{Report=report,Complete=true,Step=3,CriterionResults=results.Values.OrderBy(x=>x.Index).ToArray(),ScenarioAssessment=assessment};await SaveAsync(token);Pending=false;return;
+            state = await CompleteReportAsync(state, report, zip, token);
+            await SaveAsync(token); Pending = false; return;
         }
         var command=state.Step switch {
             0=>PrepareCommand(),
@@ -299,6 +314,29 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         state=state with{Request=next};await SaveAsync(token);
         var submitted=await SubmitAsync(next,token);state=state with{OperationId=submitted.Id};await SaveAsync(token);
     }
+    private async Task<State> CompleteReportAsync(State run, Report report, ZipArchive zip, CancellationToken token)
+    {
+        var results = (run.CriterionResults ?? []).ToDictionary(item => item.Index);
+        foreach (var check in report.Checks.Where(item => item.Criterion is not null && item.Kind is not ("observation" or "inconclusive")))
+            results[check.Criterion!.Value] = new(check.Criterion.Value, check.Satisfied && report.ScriptError is null, run.Run);
+        var assessment = run.ScenarioAssessment;
+        if (run.Script == ScenarioScript && zip.Entries.SingleOrDefault(entry => entry.FullName == "scenarios.json") is { } scenarios)
+        {
+            if (scenarios.Length is < 1 or > 2 * 1024 * 1024)
+                throw new InvalidOperationException("The scenario evaluation exceeds its verified bound.");
+            await using var stream = scenarios.Open();
+            using var reader = new StreamReader(stream);
+            var capture = BrowserScenarios.ReadEvaluation(await reader.ReadToEndAsync(token));
+            assessment = capture is null
+                ? new QaScenarioAssessment("The shared scenario run attached an unreadable evaluation.", ["The independent browser scenario evaluation could not be read."])
+                : QaScenarioAssessment.Review(capture, source.Path);
+            await journal.RecordAsync("browser-scenario-assessment", "Shared scenario run compared with generated observation records", assessment, token);
+        }
+        await journal.RecordAsync("browser-check-result", "Independent exact-build Playwright assertions", report, token);
+        return run with { Report = report, Complete = true, Step = 3,
+            CriterionResults = results.Values.OrderBy(item => item.Index).ToArray(), ScenarioAssessment = assessment };
+    }
+
     private Task<ComputeOperation> SubmitAsync(Request request,CancellationToken token)=>context.Platform.InvokeAsync<object,ComputeOperation>(ComputeCapabilities.Execute,
         new{environmentId=state!.EnvironmentId,expectedGeneration=request.Generation,idempotencyKey=request.Key,workload=new{command=request.Command}},token);
 

@@ -146,6 +146,18 @@ Historical subjects remain unchanged and must actually satisfy any conventional-
 Current ancestry is not proof of a historical branch-creation event. Artifact-only reviews do not
 gain a general repository-history reader. Deploy the matching platform and SDK before this release.
 
+## Chromium in the assigned QA VM
+
+QA runs browser smoke checks, shared scenarios, and authored Playwright checks with the Chromium and
+Playwright prepared in the Office development image. The harness tests an immutable snapshot of the
+built output and retains the build hash, Chromium version, screenshots, traces, and observed results
+in the source-bound QA journal. A fresh QA VM may need to rebuild the exact output before adding
+more checks. A missing local browser is an Office image problem and produces no QA verdict.
+
+Use the exact approved planning constraint `Browser verification requires separate compute.` when
+the test must execute in the dedicated browser workspace. The browser tools select the runner from
+approved planning and keep the same criterion and evidence requirements.
+
 ## Browser testing compute (5.1.0)
 
 Version 5.1.1 refreshes the environment after resubmitting a retained request with no known operation

@@ -11,10 +11,12 @@ using Microsoft.Extensions.AI;
 namespace CSweet.Agent.QA.VideoGame;
 
 internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, GameQaInputWorkspace source,
-    GameQaJournal journal, AgentRuntimeContext context)
+    GameQaJournal journal, AgentRuntimeContext context,
+    Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>>? localRunner = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private readonly string key = "qa-browser:" + journal.Identity;
+    private readonly string key = (localRunner is null ? "qa-browser:" : "qa-local-browser:") + journal.Identity;
+    internal bool UsesSeparateCompute => localRunner is null;
     private readonly GameQaEvidenceTransfer transfer = new(context, journal.Identity);
     private BrowserState? state;
     private int cursor;
@@ -30,7 +32,12 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     internal IReadOnlyList<WorkExecutionEvidence> ExecutionEvidence => state?.TestOperationId is { } operation
         ? [new("browser-compute-operation", "Playwright browser test operation", operation.ToString("D")),
            new("browser-build-sha256", "Exact tested static build", state.BuildSha256),
-           new("browser-evidence-sha256", "Retained screenshots and traces", state.Report!.EvidenceSha256)] : [];
+           new("browser-evidence-sha256", "Retained screenshots and traces", state.Report!.EvidenceSha256)]
+        : state is { LocalBuildDirectory: not null, Report: { } report, Complete: true }
+            ? [new("qa-runtime-browser", "Independent Chromium evidence from the assigned QA VM",
+                JsonSerializer.Serialize(new { report.SourceCommitSha, report.BuildSha256, report.BrowserVersion,
+                    report.EvidenceSha256, report.Passed, journal = journal.Key }, Json))]
+            : [];
 
     internal async Task ResumeAsync(CancellationToken token)
     {
@@ -51,6 +58,12 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         bool requireWebGl, CancellationToken token) =>
     {
         // Check readiness before staging a build: missing compute is a wait, never a test result.
+        if (!UsesSeparateCompute)
+        {
+            await RunLocalAsync(buildDirectory, viewportWidths, requireWebGl, token);
+            return new { pending = false, unavailable = false, evidence = (string?)Evidence,
+                operationId = (Guid?)null, instruction = "Assess the observed Chromium results against the exact acceptance criteria." };
+        }
         if (state is null && await BrowserComputeReadiness.UnavailableReasonAsync(assignment.WorkstreamId, context, token) is { } unavailable)
             Unavailable = unavailable;
         if (Unavailable is not null)
@@ -81,7 +94,61 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
                 instruction = Unavailable + " Finish this turn now without submit_qa_report or any verdict." };
         return new { pending = Pending, unavailable = false, evidence = (string?)Evidence, operationId = OperationId,
             instruction = Pending ? "Compute is running. Finish this turn; the platform resumes QA automatically. Do not poll or claim a browser pass." : "Assess the observed browser results against the exact acceptance criteria." };
-    }, "test_web_build", "Test the actual static web build from this assigned source in isolated compute with Playwright and Chromium. First build the project, then supply its workspace-relative output directory (for example dist), accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
+    }, "test_web_build", "Test the actual static web build from this assigned source with Playwright and Chromium in the assigned QA VM, unless approved planning explicitly requires separate compute. First build the project, then supply its workspace-relative output directory (for example dist), accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
+
+    private async Task RunLocalAsync(string directory, IReadOnlyList<int> widths, bool requireWebGl, CancellationToken token)
+    {
+        ValidateWidths(widths);
+        var bytes = await ReadLocalBuildAsync(directory, token);
+        var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+        if (state is { } retained)
+        {
+            if (retained.BuildSha256 != hash || !retained.Widths.SequenceEqual(widths) || retained.RequireWebGl != requireWebGl)
+                throw new InvalidOperationException("The completed Chromium check already binds this ticket to an exact build and browser settings.");
+            return;
+        }
+        var expected = new BrowserState(source.Commit, source.SourceIdentity, hash, bytes.Length, widths.ToArray(), requireWebGl,
+            LocalBuildDirectory: directory);
+        var requestId = Guid.NewGuid();
+        var result = await localRunner!(new(bytes, requestId, source.Commit, hash, widths, requireWebGl), token);
+        await source.VerifyAsync(assignment, context, token);
+        using var evidence = new ZipArchive(new MemoryStream(result.Evidence, writable: false), ZipArchiveMode.Read);
+        var report = await LocalQaBrowser.ReadReportAsync<BrowserReport>(evidence, token);
+        report = report with { EvidenceSha256 = result.Hash, EvidenceBytes = result.Evidence.Length };
+        ValidateReport(report, expected, requestId);
+        await journal.RecordAsync("browser-result", "Chromium smoke in the assigned QA VM", report, token);
+        await journal.RecordAsync("browser-artifact", "evidence.zip (assigned QA VM; screenshots, traces and result)",
+            new { report.EvidenceSha256, report.EvidenceBytes, archiveBase64 = Convert.ToBase64String(result.Evidence) }, token);
+        state = expected with { Report = report, Complete = true };
+        await SaveAsync(token);
+        await AdvanceAsync(token);
+    }
+
+    internal bool LocalBuildPresent => state?.LocalBuildDirectory is not { } relative ||
+        Directory.Exists(Path.Combine(source.Path, relative));
+
+    private async Task<byte[]> ReadLocalBuildAsync(string directory, CancellationToken token)
+    {
+        await source.VerifyAsync(assignment, context, token);
+        var bytes = await ArchiveAsync(source.Path, directory, token);
+        await source.VerifyAsync(assignment, context, token);
+        return bytes;
+    }
+
+    internal async Task<LocalBrowserResult> RunLocalInteractionAsync(Guid requestId, string script, string scriptHash,
+        int criteriaCount, CancellationToken token)
+    {
+        var build = CompletedBuild ?? throw new InvalidOperationException("Run the Chromium smoke test first.");
+        if (!LocalBuildPresent)
+            throw new InvalidOperationException("Rebuild the exact pinned output in this QA VM before running Chromium interactions.");
+        var bytes = await ReadLocalBuildAsync(build.LocalBuildDirectory!, token);
+        if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != build.BuildSha256)
+            throw new InvalidOperationException("The local build changed after the Chromium smoke check. Restore the exact tested build.");
+        var result = await localRunner!(new(bytes, requestId, source.Commit, build.BuildSha256, build.Widths, build.RequireWebGl,
+            script, scriptHash, criteriaCount), token);
+        await source.VerifyAsync(assignment, context, token);
+        return result;
+    }
 
     internal WorkExecutionOutcomeV1 WaitOutcome()
     {
@@ -110,7 +177,8 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         Pending = false;
         if (state!.Complete)
         {
-            Evidence = "Observed browser compute evidence for this exact source and build:\n" + JsonSerializer.Serialize(state.Report, Json)
+            Evidence = (UsesSeparateCompute ? "Observed browser compute evidence" : "Observed Chromium evidence from the assigned QA VM") +
+                " for this exact source and build:\n" + JsonSerializer.Serialize(state.Report, Json)
                 + "\nScreenshots and traces are retained as browser-artifact observations in read_qa_evidence.";
             Pending = false;
             return;
@@ -389,7 +457,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         IReadOnlyList<int> Widths, bool RequireWebGl, Guid? EnvironmentId = null, int Step = 0, int UploadOffset = 0,
         BrowserRequest? Pending = null, Guid? OperationId = null, BrowserReport? Report = null, int EvidenceOffset = 0, bool Complete = false,
         Guid? TestOperationId = null, int Cursor = 0, int UploadRecoveries = 0, int EvidenceReadRecoveries = 0, ComputeBuildArchiveInput? BuildInput = null,
-        int ArchiveCompatibilityRetries = 0);
+        int ArchiveCompatibilityRetries = 0, string? LocalBuildDirectory = null);
     internal sealed record BrowserRequest(Guid RequestId, string Kind, long ExpectedGeneration, string IdempotencyKey, JsonElement Workload, int NextOffset);
     internal sealed record BrowserReport(Guid RequestId, string SourceCommitSha, string BuildSha256, string BrowserVersion,
         bool Passed, IReadOnlyList<ViewportResult> Viewports, string EvidenceSha256, int EvidenceBytes);

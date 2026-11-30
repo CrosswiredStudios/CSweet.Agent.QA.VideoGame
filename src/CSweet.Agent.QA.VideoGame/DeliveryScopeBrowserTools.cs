@@ -7,11 +7,12 @@ namespace CSweet.Agent.QA.VideoGame;
 
 // Each repository retains its own source/build journal; the whole-candidate report stays separate.
 internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignment, WorkExecutionInputV1 input,
-    AgentRuntimeContext context)
+    AgentRuntimeContext context, Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>>? runLocalBrowser = null)
 {
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private readonly Dictionary<Guid, Repository> repositories = [];
     internal GameQaBehavioralPolicy Policy { get; } = GameQaBehavioralPolicy.For(input.Planning!, assignment);
+    internal bool UsesSeparateCompute => LocalQaBrowser.RequiresSeparateCompute(input.Planning!);
     internal int RunsUsed => repositories.Values.Sum(r => r.Interactions.RunsUsed);
     private sealed record Repository(GameQaInputWorkspace Source, GameQaJournal Journal,
         GameQaBrowserTesting Browser, GameQaInteractionTesting Interactions, GameQaBrowserScripts Scripts);
@@ -26,7 +27,7 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         {
             var source = await GameQaInputWorkspace.FromCandidateAsync(workspace, repository.RepositoryId, repository.CandidateCommitSha, token);
             var journal = new GameQaJournal(assignment, input, source.SourceIdentity, context.Platform);
-            var browser = new GameQaBrowserTesting(assignment, source, journal, context);
+            var browser = new GameQaBrowserTesting(assignment, source, journal, context, UsesSeparateCompute ? null : runLocalBrowser ?? LocalQaBrowser.ExecuteAsync);
             repositories.Add(repository.RepositoryId, new(source, journal, browser,
                 new(assignment, source, journal, browser, context, Policy), new(assignment, source, journal, context)));
         }
@@ -48,7 +49,7 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         {
             // A saved source-bound draft is pending work, not an executed check. Drain only
             // the latest authored script; an admitted/unknown/completed request is never reset.
-            if (repository.Browser.CompletedBuild is null) continue;
+            if (repository.Browser.CompletedBuild is null || !repository.Browser.LocalBuildPresent) continue;
             var draft = await repository.Scripts.LatestDraftAsync(token);
             if (draft is null || repository.Interactions.HasScript(draft.Script)) continue;
             await repository.Scripts.RestoreAsync(token);
@@ -67,7 +68,7 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         AIFunctionFactory.Create(async (string repositoryId, string buildDirectory, IReadOnlyList<int> viewportWidths,
             bool requireWebGl, CancellationToken token) => await Select(repositoryId).Browser.Tool(onPending).InvokeAsync(new()
             { ["buildDirectory"] = buildDirectory, ["viewportWidths"] = viewportWidths, ["requireWebGl"] = requireWebGl }, token),
-            "test_web_build", "Test this repository's actual built output using the approved isolated Chromium compute tool. Supply an assigned repositoryId, repository-relative buildDirectory, viewportWidths and requireWebGl. Pending means finish the turn without a verdict; events resume QA. Smoke proves loading only, not gameplay or device compatibility."),
+            "test_web_build", "Test this repository's actual built output in the assigned QA VM unless approved planning requires separate compute. Supply an assigned repositoryId, repository-relative buildDirectory, viewportWidths and requireWebGl. Pending means finish the turn without a verdict; events resume QA. Smoke proves loading only, not gameplay or device compatibility."),
         AIFunctionFactory.Create(async (string repositoryId, string script, CancellationToken token) =>
             await Select(repositoryId).Scripts.Tool().InvokeAsync(new() { ["script"] = script }, token),
             "save_browser_test_script", "Save an independent Playwright async function body for one assigned repositoryId. It receives page, context, origin and check(name,boolean,evidence,{criterion,kind}): criterion is the zero-based acceptance criterion the check serves; kind 'assertion' (satisfied means as required) or 'observation' (records a value, never fails). Use actual application APIs and input. page.evaluate needs one serialized argument; outer variables are unavailable. Never substitute an injected shim for application behavior. No source edits or shell quoting. Returns a repository-relative testScriptPath."),

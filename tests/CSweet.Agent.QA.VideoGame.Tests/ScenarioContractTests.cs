@@ -36,8 +36,8 @@ public sealed class ScenarioContractTests
         Assert.Equal(BrowserScenarios.PlaywrightScript, GameQaInteractionTesting.ScenarioScript);
         Assert.True(Encoding.UTF8.GetByteCount(GameQaInteractionTesting.ScenarioScript) <= 12000);
         var runner = GameQaInteractionTesting.Resource("qa-interactions.cjs");
-        Assert.Contains("'check', 'attach', script)", runner);
-        Assert.Contains("/evidence/scenarios.json", runner);
+        Assert.Contains("'check', 'attach', 'buildFileUrl', script)", runner);
+        Assert.Contains("path.join(evidenceRoot, 'scenarios.json')", runner);
     }
 
     [Fact]
