@@ -227,6 +227,13 @@ Transient HTTP failures request bounded workflow recovery; permanent request/aut
 
 ## Independent Chromium behavior (5.3.0)
 
+When a QA-authored browser check uses the wrong measurement, Rohan can save a
+corrected script and call `test_web_interactions` with its path and a
+`repairReason`. One extra run is available on the same verified build after the
+ordinary budget. The corrected run must pass and repeat the failed assertions
+under their original names and criterion indexes. QA retains both results and
+the reason for the correction with the report evidence.
+
 After `test_web_build` completes, `test_web_interactions` runs a focused, independently authored
 Playwright script against that exact archived production build. Its async body receives `page`,
 `context`, `origin` and `check(name, satisfied, evidence)`. It can measure real Web Audio graphs,

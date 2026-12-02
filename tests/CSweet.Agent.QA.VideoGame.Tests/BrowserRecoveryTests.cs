@@ -143,6 +143,13 @@ public sealed class BrowserRecoveryTests
     public Task Ticket_iteration_limit_finalizes_the_observed_build_and_replays_one_verdict() =>
         RunRecoveryAsync(false, "local-report-finalization");
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-probe-corrected")]
+    [InlineData("local-probe-still-fails")]
+    [InlineData("local-probe-omitted")]
+    public Task Authored_probe_repair_on_the_last_run_submits_one_exact_build_verdict(string scenario) =>
+        RunRecoveryAsync(false, scenario);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -158,6 +165,8 @@ public sealed class BrowserRecoveryTests
         var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
         var local = scenario.StartsWith("local-", StringComparison.Ordinal);
         var localScenario = scenario == "local-scenario";
+        var probeRepair = scenario.StartsWith("local-probe-", StringComparison.Ordinal);
+        var repairFails = probeRepair && scenario != "local-probe-corrected";
         var missingPrecondition = scenario == "scenario-precondition";
         var currentBuildContent = new string('b', 64);
         var blocker = scenario switch
@@ -470,12 +479,42 @@ public sealed class BrowserRecoveryTests
                         return Tool("test_web_build", new { buildDirectory = "dist", viewportWidths = new[] { 1280 }, requireWebGl = false });
                     }
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
+                    if (probeRepair)
+                    {
+                        const string first = "await page.goto(origin); check('canvas', await page.locator('canvas').isVisible(), 'canvas visibility');";
+                        const string wrong = "await page.goto(origin); const bound = await page.evaluate(() => { const gl = document.querySelector('canvas').getContext('webgl2'); return gl.getParameter(gl.FRAMEBUFFER) !== null; }); check('offscreen target', bound, String(bound));";
+                        var corrected = scenario == "local-probe-omitted" ? first : wrong.Replace("gl.FRAMEBUFFER)", "gl.FRAMEBUFFER_BINDING)");
+                        const string reason = "I queried FRAMEBUFFER instead of FRAMEBUFFER_BINDING in my WebGL measurement.";
+                        static string PathFor(string script) => "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs";
+                        if (call is 2 or 4 or 8) return Tool("save_browser_test_script", new { script = call == 2 ? first : call == 4 ? wrong : corrected });
+                        if (call is 3 or 5) return Tool("test_web_interactions", new { testScriptPath = PathFor(call == 3 ? first : wrong) });
+                        // The first passing report was rejected. The original script is idempotent even with a repair reason.
+                        if (call == 7)
+                        {
+                            Assert.Contains("repairReason", request.GetProperty("messages").ToString());
+                            return Tool("test_web_interactions", new { testScriptPath = PathFor(wrong), repairReason = reason });
+                        }
+                        if (call == 9) return Tool("test_web_interactions", new { testScriptPath = PathFor(corrected), repairReason = reason });
+                        if (repairFails && call == 11) return Tool("test_web_interactions", new { testScriptPath = PathFor(wrong), repairReason = reason });
+                        if (repairFails && call == 12)
+                        {
+                            Assert.Contains("budgetSpent", request.GetProperty("messages").ToString());
+                            return Tool("submit_qa_report", new
+                            {
+                                passed = false, summary, findings = new[] { "Offscreen target remains unverified by the corrected measurement." },
+                                validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Offscreen target not confirmed") },
+                                criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
+                            });
+                        }
+                    }
                     if (scenario == "local-report-finalization" &&
                         !(request.TryGetProperty("responseSchemaName", out var schema) && schema.GetString() == "qa_report"))
                         return Tool("read_qa_evidence", new { observationIndex = 0, page = 0 });
                     var report = new
                     {
-                        passed = true, summary,
+                        passed = true, summary = probeRepair && call == 6
+                            ? "Budget is spent (the tool replayed the earlier run). Submitting now from executed evidence, with the invalid harness run disclosed in the summary rather than listed as passing."
+                            : summary,
                         findings = Array.Empty<string>(),
                         validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "Observed visible canvas") },
                         criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
@@ -509,6 +548,12 @@ public sealed class BrowserRecoveryTests
                             [new(1280, 720, true, true, false, [])], "", 0)
                         : new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", true,
                             [new("canvas", true, "Observed visible canvas", 0)], [], "", 0);
+                    if (probeRepair && run.Script?.Contains("offscreen target") == true)
+                    {
+                        var passed = run.Script.Contains("gl.FRAMEBUFFER_BINDING)") && !repairFails;
+                        result = new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", passed,
+                            [new("offscreen target", passed, passed ? "bound framebuffer" : "null")], [], "", 0);
+                    }
                     using var buffer = new MemoryStream();
                     using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                     {
@@ -550,14 +595,16 @@ public sealed class BrowserRecoveryTests
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
-                Assert.True(verdict.OutcomeCode == "passed", verdict.Summary);
+                Assert.True(verdict.OutcomeCode == (repairFails ? "failed" : "passed"), verdict.Summary);
                 Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
                 Assert.Equal(scenario == "local-comment-rejected-twice",
                     verdict.Diagnostics.Any(x => x.Contains("rejected both QA comment lengths")));
                 Assert.Equal(retry.AttemptId, verdict.AttemptId);
                 Assert.Contains(verdict.Evidence, item => item.Kind == "qa-runtime-browser" && item.Value.Contains(launches[0].BuildHash));
                 Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
-                Assert.Equal(localScenario ? 2 : 1, launches.Count);
+                var expectedLaunches = probeRepair ? 4 : localScenario ? 2 : 1;
+                Assert.Equal(expectedLaunches, launches.Count);
+                if (probeRepair) Assert.All(launches, launch => Assert.Equal(launches[0].BuildHash, launch.BuildHash));
                 if (localScenario)
                 {
                     Assert.Equal(GameQaInteractionTesting.ScenarioScript, launches[1].Script);
@@ -567,11 +614,12 @@ public sealed class BrowserRecoveryTests
                 reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                 Assert.True(reply.Succeeded, reply.Error);
                 Assert.Equal(verdict.AttemptId, reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!.AttemptId);
-                Assert.Equal(localScenario ? 2 : 1, launches.Count);
+                Assert.Equal(expectedLaunches, launches.Count);
                 Assert.Equal(scenario == "local-comment-rejected-twice" ? 0 : 1, commentKeys.Count);
                 Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
                 if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
+                else if (probeRepair) Assert.Equal(repairFails ? 12 : 10, calls);
                 else Assert.Equal(localScenario ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);

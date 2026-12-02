@@ -31,7 +31,17 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     private State? state;
     internal bool Pending { get; private set; }
     /// <summary>The latest run observed a failed assertion or a page error: product evidence, not a harness problem.</summary>
-    internal bool Failed => state?.Report is { Passed: false, ScriptError: null };
+    internal bool Failed => state?.Report is { Passed: false, ScriptError: null } || state?.Repair is not null;
+    private const string RepairGuidance = "If your own measurement or script is wrong, save a corrected script and call test_web_interactions " +
+        "with testScriptPath and repairReason explaining the mistake. Keep the failed assertion names and criterion indexes, " +
+        "and measure the same behavior. One correction can run on this build even after the ordinary run budget is spent.";
+    internal string FailureFeedback => "The exact web build failed browser checks. " +
+        (CanRepair ? RepairGuidance : "Report the unresolved evidence in a nonpassing QA report.");
+    private bool CanRepair => state is { Complete: true } last && last.Run <= policy.MaximumRuns &&
+        last.Script != ScenarioScript && last.Report is { Errors.Count: 0 } report &&
+        (last.Repair is not null || !report.Passed &&
+            (report.ScriptError is not null || report.Checks.Any(c => IsAssertion(c) && !c.Satisfied)));
+    private static bool IsAssertion(Check check) => check.Kind is null or "assertion";
     /// <summary>Why the latest run produced no usable result (QA's own test or its tooling), if it did not.</summary>
     internal string? HarnessError => state?.HarnessError ?? state?.Report?.ScriptError;
     internal int RunsUsed => state?.Run ?? 0;
@@ -51,7 +61,10 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         (state.ScenarioAssessment is { } scenarios ? "\n" + scenarios.Note + "\n" +
             (scenarios.Blockers.Count > 0 ? "Scenario blockers: " + string.Join("\n", scenarios.Blockers.Take(8)) + "\n" : "") +
             QaScenarioAssessment.VerdictGuidance : "") +
-        (state.Complete ? $"\nBehavioral runs used in this stage: {state.Run} of {policy.MaximumRuns}." : "");
+        (state.Repair is { } repair ? "\nOutstanding test repair: " + repair.Reason +
+            ". Repeat these failed assertions: " + string.Join(", ", repair.Checks.Select(c => c.Name)) : "") +
+        (state.Complete ? $"\nBehavioral runs used in this stage: {state.Run}; ordinary budget: {policy.MaximumRuns}. " +
+            (CanRepair ? RepairGuidance : "") : "");
 
     internal void ValidateScenarioEvidence(GameQaOutcome report)
     {
@@ -102,7 +115,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         }
         await AdvanceAsync(token);
     }
-    internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(async (string testScriptPath,CancellationToken token) => {
+    internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(async (string testScriptPath,CancellationToken token, string? repairReason = null) => {
         var build = browser.CompletedBuild ?? throw new InvalidOperationException("First complete test_web_build for this source's production output.");
         await source.VerifyAsync(assignment,context,token);
         var script = await ReadScriptAsync(source.Path,testScriptPath,token);
@@ -116,14 +129,24 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         }
         if(state is null || state.ScriptSha256!=hash) {
             if(state is {Complete:false})throw new InvalidOperationException("Resume the existing behavioral test before starting another.");
-            if((state?.Run??0)>=policy.MaximumRuns)
+            if (state is not null) ValidateBinding();
+            var repair = state?.Repair;
+            var correcting = CanRepair && !string.IsNullOrWhiteSpace(repairReason) && script != ScenarioScript;
+            if((state?.Run??0)>=policy.MaximumRuns && !correcting)
                 return new {pending=false,budgetSpent=true,evidence=Evidence,instruction=
-                    $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. Do not start another script. "+
+                    (CanRepair ? RepairGuidance + " Otherwise " : $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. ") +
                     "Call submit_qa_report now from the evidence you have: pass the criteria your evidence supports, report observed defects as findings, "+
                     "and mark a criterion unverifiable (with missingEvidence) only if its evidence truly cannot be observed here."};
+            if (CanRepair && (correcting || Failed))
+            {
+                var required = (repair?.Checks ?? []).Concat(state!.Report!.Checks.Where(c => IsAssertion(c) && !c.Satisfied))
+                    .DistinctBy(c => (c.Name, c.Criterion)).ToArray();
+                repair = new(correcting ? Excerpt(repairReason!, 600) : "Follow-up to a failed authored assertion",
+                    required);
+            }
             var next = new State(journal.Identity, source.Commit, build.BuildSha256, build.EnvironmentId ?? Guid.Empty, hash, script,
                 Run: checked((state?.Run ?? 0) + 1), Cursor: state?.Cursor ?? 0, RunnerVersion: RunnerVersion,
-                CriterionResults: state?.CriterionResults, ScenarioAssessment: state?.ScenarioAssessment);
+                CriterionResults: state?.CriterionResults, ScenarioAssessment: state?.ScenarioAssessment, Repair: repair);
             if (!browser.UsesSeparateCompute)
             {
                 var requestId = Guid.NewGuid();
@@ -193,7 +216,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             ? "Your test did not run to completion. Fix the script only if a criterion still needs this evidence; otherwise decide from the evidence you have. "
             : "Assess each actual assertion against its exact criterion. Static checks and mocks do not establish browser behavior. " +
               "A failed assertion is a product defect unless your own expectation or script was wrong: decide which, report defects as findings, and do not re-run the same question for a different answer. ") +
-        $"Behavioral runs used: {RunsUsed} of {policy.MaximumRuns}.";
+        $"Behavioral runs used: {RunsUsed}; ordinary budget: {policy.MaximumRuns}. " + (CanRepair ? RepairGuidance : "");
 
     internal WorkExecutionOutcomeV1 WaitOutcome() => new(assignment.StageExecutionId,assignment.AttemptId,
         WorkExecutionDispositions.Completed,"awaiting-compute","Independent QA is executing or retaining its exact-build Chromium behavioral checks.",
@@ -333,7 +356,19 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             await journal.RecordAsync("browser-scenario-assessment", "Shared scenario run compared with generated observation records", assessment, token);
         }
         await journal.RecordAsync("browser-check-result", "Independent exact-build Playwright assertions", report, token);
+        var outstanding = run.Repair;
+        if (outstanding is not null)
+        {
+            var assertions = report.Checks.Where(IsAssertion).ToArray();
+            var verified = report.Passed && report.ScriptError is null && report.Errors.Count == 0 &&
+                assertions.Any(c => c.Satisfied) && outstanding.Checks.All(original => assertions.Any(
+                    c => c.Satisfied && c.Name == original.Name && c.Criterion == original.Criterion));
+            await journal.RecordAsync("browser-check-repair", outstanding.Reason,
+                new { report.ScriptSha256, report.BuildSha256, outstanding.Checks, verified }, token);
+            if (verified) outstanding = null;
+        }
         return run with { Report = report, Complete = true, Step = 3,
+            Repair = outstanding,
             CriterionResults = results.Values.OrderBy(item => item.Index).ToArray(), ScenarioAssessment = assessment };
     }
 
@@ -454,7 +489,9 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     }
     internal sealed record State(string Identity,string Commit,string BuildSha256,Guid EnvironmentId,string ScriptSha256,string Script,
         int Run=1,int Cursor=0,int Step=0,Request? Request=null,Guid? OperationId=null,Report? Report=null,int EvidenceOffset=0,bool Complete=false,Receipt? Manifest=null,string? RunnerVersion=null,int EvidenceReadRecoveries=0,
-        string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,QaScenarioAssessment? ScenarioAssessment=null);
+        string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,QaScenarioAssessment? ScenarioAssessment=null,
+        ProbeRepair? Repair=null);
+    internal sealed record ProbeRepair(string Reason, IReadOnlyList<Check> Checks);
     /// <summary>The most recent assertion about one acceptance criterion in this stage.</summary>
     internal sealed record CriterionResult(int Index,bool Satisfied,int Run);
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);

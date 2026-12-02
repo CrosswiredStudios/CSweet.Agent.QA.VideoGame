@@ -29,7 +29,18 @@ check('real Web Audio', audio>0.1, 'Observed browser waveform peak '+audio);
 await page.setViewportSize({width:390,height:844});
 check('portrait rejection', await page.locator('#portrait').isVisible() && !await page.locator('#play').isVisible(),
  'Live Chromium portrait media query hides input and displays rejection');"""
+framebuffer_test = """await page.goto(origin);
+const bound = await page.evaluate(() => {
+  const gl = document.querySelector('canvas').getContext('webgl2');
+  const target = gl.createFramebuffer();
+  gl.bindFramebuffer(gl.FRAMEBUFFER, target);
+  return gl.getParameter(gl.FRAMEBUFFER_BINDING) === target;
+});
+check('offscreen target', bound, 'bound framebuffer matched target: ' + bound);"""
+framebuffer_page = html + '<canvas></canvas>'
 cases = [('behavior', script, html, True),
+         ('wrong-framebuffer-query', framebuffer_test.replace('getParameter(gl.FRAMEBUFFER_BINDING)', 'getParameter(gl.FRAMEBUFFER)'), framebuffer_page, False),
+         ('corrected-framebuffer-query', framebuffer_test, framebuffer_page, True),
          ('failed-assertion', "await page.goto(origin); check('intentional',false,'Observed failure');", html, False),
          ('page-error', "await page.goto(origin); check('load',true,'Loaded fixture');", html+'<script>throw Error("fixture-runtime-error")</script>', False),
          ('external-request', "await page.goto(origin); check('load',true,'Loaded fixture');", html+'<script src="https://192.0.2.1/blocked.js"></script>', False),
@@ -40,8 +51,9 @@ for name, test, source, expected in cases:
         evidence = directory / 'evidence'
         evidence.mkdir()
         with zipfile.ZipFile(directory / 'build.zip', 'w') as archive:
-            archive.writestr('index.html', source)
-        for original, destination in [('qa-interactions.cjs','runner.cjs'),('qa-interactions.py','run.py')]:
+            archive.writestr(zipfile.ZipInfo('index.html'), source)
+        for original, destination in [('qa-interactions.cjs','runner.cjs'),('qa-interactions.py','run.py'),
+                                      ('qa-request-policy.cjs','qa-request-policy.cjs')]:
             directory.joinpath(destination).write_bytes(resources.joinpath(original).read_bytes())
         directory.joinpath('test.cjs').write_bytes(test.encode('utf-8'))
         request = dict(requestId=str(uuid.uuid4()), sourceCommitSha='a'*40,
@@ -74,4 +86,4 @@ for name, test, source, expected in cases:
         artifacts.joinpath(name+'.zip').write_bytes(payload)
         artifacts.joinpath(name+'.json').write_text(json.dumps(report,indent=2))
         print(name+': passed',flush=True)
-print('All five real Chromium behavioral fixtures passed.')
+print(f'All {len(cases)} real Chromium behavioral fixtures passed.')
