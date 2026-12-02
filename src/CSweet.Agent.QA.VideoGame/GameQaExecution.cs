@@ -78,20 +78,21 @@ public sealed partial class SpecialistAgent
             var client = context.CreateChatClient(new AgentLlmSelection(provider, model));
             using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
             var workingNote = new GameQaWorkingNote(journal, context.Platform);
+            var reportTool = GameQaReport.CreateTool(path, prepared.Commit, input.Planning!.AcceptanceCriteria, reportBudget,
+                async (report, ct) => {
+                    if (browser.Pending || interactions.Pending) throw new InvalidOperationException("Browser compute is pending; finish this turn without submitting a verdict.");
+                    if (browser.Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish this turn without a verdict. QA resumes automatically when compute is ready.");
+                    if ((browser.Failed || interactions.Failed) && report.Passed) throw new InvalidOperationException("The exact web build failed browser checks; report its defects before requesting another build.");
+                    interactions.ValidateScenarioEvidence(report);
+                    BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
+                    BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
+                    await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
+                });
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, null,
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
-                    GameQaReport.CreateTool(path, prepared.Commit, input.Planning!.AcceptanceCriteria, reportBudget,
-                        async (report, ct) => {
-                            if (browser.Pending || interactions.Pending) throw new InvalidOperationException("Browser compute is pending; finish this turn without submitting a verdict.");
-                            if (browser.Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish this turn without a verdict. QA resumes automatically when compute is ready.");
-                            if ((browser.Failed || interactions.Failed) && report.Passed) throw new InvalidOperationException("The exact web build failed browser checks; report its defects before requesting another build.");
-                            interactions.ValidateScenarioEvidence(report);
-                            BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
-                            BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
-                            await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
-                        }), journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
-                        interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
-                        GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)));
+                reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
+                interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
+                GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)));
             qaOptions.ChatOptions!.Tools!.Add(workingNote.Tool());
             qaOptions.ChatOptions.Tools.Add(interactions.ScenarioTool(scripts, reportBudget.PauseForCompute));
             var harness = client.AsHarnessAgent(await CalendarHarness.ConfigureAsync(context, qaOptions, token));
@@ -146,6 +147,15 @@ public sealed partial class SpecialistAgent
             if (approval is not null)
                 throw new InvalidOperationException("C-Sweet QA encountered an unsupported interactive tool approval. " +
                     "Observed commands are preserved in journal " + journal.Key + ". No approval or QA verdict was granted; escalate the harness configuration to management.");
+            if (reportBudget.AcceptedReport is null)
+            {
+                await GameQaFinalization.RunAsync(client, reportTool,
+                    "Finalize this single-ticket QA report from the exact candidate evidence below.\n" +
+                    JsonSerializer.Serialize(new { prepared.Commit, input.Planning }) + "\n" +
+                    await journal.ReadReportEvidenceAsync(token) + "\n" + browser.Evidence + "\n" +
+                    interactions.Evidence + "\n" + GameQaFinalization.Assessment(response),
+                    reportBudget, SpecialistAgent.ResolveOutputTokens(Settings), token);
+            }
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
             return await FinishReportAsync(outcome!);
 

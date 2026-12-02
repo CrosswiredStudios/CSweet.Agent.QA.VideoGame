@@ -139,6 +139,10 @@ public sealed class BrowserRecoveryTests
     public Task Prism_Breaker_QA_keeps_the_full_report_and_finishes_after_comment_feedback(string scenario)
         => RunRecoveryAsync(false, scenario);
 
+    [Fact, Trait("Category", "AgentHarness")]
+    public Task Ticket_iteration_limit_finalizes_the_observed_build_and_replays_one_verdict() =>
+        RunRecoveryAsync(false, "local-report-finalization");
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -456,7 +460,7 @@ public sealed class BrowserRecoveryTests
                     return Task.FromResult(JsonSerializer.Deserialize<WorkItemComment>("{}")!);
                 }).RegisterCapability<CleanupGitWorkspaceRequest, GitWorkspaceCleanupResult>(GitWorkspaceCapabilities.Cleanup,
                     (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
-                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (_, _) =>
+                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, _) =>
                 {
                     var call = ++calls;
                     if (call == 1)
@@ -466,13 +470,23 @@ public sealed class BrowserRecoveryTests
                         return Tool("test_web_build", new { buildDirectory = "dist", viewportWidths = new[] { 1280 }, requireWebGl = false });
                     }
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
-                    return Tool("submit_qa_report", new
+                    if (scenario == "local-report-finalization" &&
+                        !(request.TryGetProperty("responseSchemaName", out var schema) && schema.GetString() == "qa_report"))
+                        return Tool("read_qa_evidence", new { observationIndex = 0, page = 0 });
+                    var report = new
                     {
                         passed = true, summary,
                         findings = Array.Empty<string>(),
                         validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "Observed visible canvas") },
                         criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
-                    });
+                    };
+                    if (scenario == "local-report-finalization")
+                    {
+                        Assert.Empty(request.GetProperty("tools").EnumerateArray());
+                        Assert.Contains("Chromium fixture", request.GetProperty("messages")[1].ToString());
+                        return Task.FromResult(JsonSerializer.SerializeToElement(new { role = "assistant", text = JsonSerializer.Serialize(report, json) }));
+                    }
+                    return Tool("submit_qa_report", report);
 
                     Task<JsonElement> Tool(string name, object arguments) => Task.FromResult(JsonSerializer.SerializeToElement(new
                     {
@@ -557,7 +571,8 @@ public sealed class BrowserRecoveryTests
                 Assert.Equal(scenario == "local-comment-rejected-twice" ? 0 : 1, commentKeys.Count);
                 Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
-                Assert.Equal(localScenario ? 3 : 2, calls);
+                if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
+                else Assert.Equal(localScenario ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);
                 return;
