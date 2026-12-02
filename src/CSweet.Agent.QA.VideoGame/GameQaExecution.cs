@@ -68,13 +68,16 @@ public sealed partial class SpecialistAgent
             if (browser.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && browser.CompletedBuild is null &&
                 await BrowserComputeReadiness.UnavailableReasonAsync(assignment.WorkstreamId, context, token) is { } computeUnavailable)
                 return AgentWorkResult.Success(BrowserComputeReadiness.WaitOutcome(assignment, computeUnavailable));
+            var workerBrowser = browserRuntime?.Invoke();
+            workerBrowser?.RequireForLocalCheck(!browser.UsesSeparateCompute && browser.CompletedBuild is null &&
+                BrowserAcceptance.Required(input.Planning!));
             var earlierEvidence = await journal.ReadEvidenceAsync(token);
             var scripts = new GameQaBrowserScripts(assignment,prepared,journal,context);
             await scripts.RestoreAsync(token);
             var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an approved QA provider.");
             var model = Settings.GetString("llmModel");
             if (string.IsNullOrWhiteSpace(model)) throw new InvalidOperationException("Configure an approved QA model.");
-            await using var shell = GameQaHarness.CreateShell(path);
+            await using var shell = GameQaHarness.CreateShell(path, workerBrowser);
             var client = context.CreateChatClient(new AgentLlmSelection(provider, model));
             using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
             var workingNote = new GameQaWorkingNote(journal, context.Platform);

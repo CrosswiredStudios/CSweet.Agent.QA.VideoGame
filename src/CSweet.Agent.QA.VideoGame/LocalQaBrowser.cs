@@ -19,7 +19,7 @@ internal static class LocalQaBrowser
 {
     // This exact, approved planning constraint opts a test into the brokered browser workspace.
     internal const string ExternalComputeConstraint = "Browser verification requires separate compute.";
-    private const string ImageRoot = "/usr/lib/csweet/toolchains/node-typescript";
+    internal const string ImageRoot = "/usr/lib/csweet/toolchains/node-typescript";
     private const string Node = "/usr/local/bin/node";
     private const int MaximumEvidenceBytes = 4 * 1024 * 1024;
     internal static bool RequiresSeparateCompute(WorkItemPlanningSpecification planning) =>

@@ -144,6 +144,12 @@ public sealed class BrowserRecoveryTests
         RunRecoveryAsync(false, "local-report-finalization");
 
     [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-candidate-browser")]
+    [InlineData("local-candidate-browser-missing")]
+    public Task Prism_Breaker_QA_candidate_command_gets_Chromium_or_stops_before_inference(string scenario) =>
+        RunRecoveryAsync(false, scenario);
+
+    [Theory, Trait("Category", "AgentHarness")]
     [InlineData("local-probe-corrected")]
     [InlineData("local-probe-still-fails")]
     [InlineData("local-probe-omitted")]
@@ -442,9 +448,19 @@ public sealed class BrowserRecoveryTests
             Assert.Empty(submissions);
         }
         var root = PlatformGitWorkspaceClient.LocalWorkspacePath(workspaceId);
+        var browserFixture = root + "-provisioned";
         try {
             if (local)
             {
+                var candidateBrowser = scenario.StartsWith("local-candidate-browser", StringComparison.Ordinal);
+                if (scenario == "local-candidate-browser")
+                {
+                    var folder = Directory.CreateDirectory(Path.Combine(browserFixture, "browsers", "chromium-123", "chrome-linux64"));
+                    File.WriteAllText(Path.Combine(browserFixture, "versions.json"), "{}");
+                    var binary = Path.Combine(folder.FullName, "chrome");
+                    File.WriteAllText(binary, "fixture");
+                    if (!OperatingSystem.IsWindows()) File.SetUnixFileMode(binary, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+                }
                 var launches = new List<LocalBrowserRun>();
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
@@ -472,7 +488,20 @@ public sealed class BrowserRecoveryTests
                 runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, _) =>
                 {
                     var call = ++calls;
-                    if (call == 1)
+                    if (candidateBrowser && call == 1)
+                    {
+                        var probe = OperatingSystem.IsWindows()
+                            ? "if ($env:CHROMIUM_PATH -eq $env:CHROME_BIN -and (Test-Path -LiteralPath $env:CHROMIUM_PATH -PathType Leaf)) { 'candidate' + '-browser-visible' } else { exit 1 }"
+                            : "test -x \"$CHROMIUM_PATH\" && test \"$CHROMIUM_PATH\" = \"$CHROME_BIN\" && printf 'candidate%s' '-browser-visible'";
+                        return Tool("execute_workspace_command", new { command = probe });
+                    }
+                    if (candidateBrowser && call == 2)
+                    {
+                        var result = request.GetProperty("messages").EnumerateArray().Last().ToString();
+                        if (!result.Contains("candidate-browser-visible", StringComparison.Ordinal))
+                            throw new InvalidOperationException("Candidate command did not see the browser: " + result[..Math.Min(800, result.Length)]);
+                    }
+                    if (call == (candidateBrowser ? 2 : 1))
                     {
                         Directory.CreateDirectory(Path.Combine(root, "dist"));
                         File.WriteAllText(Path.Combine(root, "dist", "index.html"), "<canvas></canvas>");
@@ -568,7 +597,7 @@ public sealed class BrowserRecoveryTests
                         }
                     }
                     return Task.FromResult(new LocalBrowserResult(buffer.ToArray()));
-                });
+                }, candidateBrowser ? () => QaBrowserRuntime.Discover(browserFixture) : null);
                 var host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
                 var configured = await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
                 Assert.True(configured.Succeeded, configured.Error);
@@ -595,6 +624,15 @@ public sealed class BrowserRecoveryTests
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                if (scenario == "local-candidate-browser-missing")
+                {
+                    Assert.Equal("blocked", verdict.OutcomeCode);
+                    Assert.Contains("Repair the Office browser image", verdict.Summary);
+                    Assert.Empty(verdict.Evidence);
+                    Assert.Equal(0, calls);
+                    Assert.Empty(launches);
+                    return;
+                }
                 Assert.True(verdict.OutcomeCode == (repairFails ? "failed" : "passed"), verdict.Summary);
                 Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
                 Assert.Equal(scenario == "local-comment-rejected-twice",
@@ -620,7 +658,7 @@ public sealed class BrowserRecoveryTests
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
                 if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : 10, calls);
-                else Assert.Equal(localScenario ? 3 : 2, calls);
+                else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);
                 return;
@@ -933,6 +971,7 @@ public sealed class BrowserRecoveryTests
         }
         finally {
             if (Directory.Exists(root)) Directory.Delete(root, true);
+            if (Directory.Exists(browserFixture)) Directory.Delete(browserFixture, true);
             if(scenario.EndsWith("-limit",StringComparison.Ordinal)) {
                 Assert.Equal(3,evidenceReads); Assert.Equal(1,browserLaunches);
                 Assert.Equal(interactions?1:0,interactionLaunches);
