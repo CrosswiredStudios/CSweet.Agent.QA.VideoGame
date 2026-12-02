@@ -44,7 +44,8 @@ public sealed partial class SpecialistAgent
             }
             var stateKey = $"game-qa:{assignment.StageExecutionId:N}:{assignment.AttemptId:N}:{assignment.AssignmentRevision}";
             var prior = await context.Platform.ReadOperatingStateAsync<GameQaReceipt>(stateKey, token);
-            if (prior?.Payload.Outcome is { } completed) return AgentWorkResult.Success(completed);
+            if (prior?.Payload.Outcome is not null)
+                return AgentWorkResult.Success(await GameQaComment.PublishAsync(assignment, prior.Payload, stateKey, context, token));
             await using var prepared = await GameQaInputWorkspace.PrepareAsync(assignment, delivery, context, token);
             var path = prepared.Path;
             var journal = new GameQaJournal(assignment, input, prepared.SourceIdentity, context.Platform);
@@ -61,16 +62,7 @@ public sealed partial class SpecialistAgent
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
                 throw new InvalidOperationException("The retained report conflicts with the observed browser failure.");
-            if (savedReport is not null) interactions.ValidateScenarioEvidence(savedReport);
-            if (standalone && savedReport is not null)
-            {
-                BrowserAcceptance.Validate(input.Planning!, savedReport, prepared.SourceIdentity, browser.CompletedBuild);
-                BrowserAcceptance.ValidateInteractions(savedReport, policy, interactions.SatisfiedCriteria);
-                GameQaExecution.ValidateOutcome(savedReport, prepared.Commit);
-                GameQaExecution.ValidateCriterionCoverage(savedReport, input.Planning!.AcceptanceCriteria);
-                await prepared.VerifyAsync(assignment, context, token);
-                return AgentWorkResult.Success(await SaveStandaloneQaAsync(assignment, input, savedReport, stateKey, context, token));
-            }
+            if (savedReport is not null) return await FinishReportAsync(savedReport);
             // Missing browser compute is infrastructure: wait without a model call or verdict, so the ticket never
             // returns to engineering for it. The platform re-dispatches QA and this check runs again.
             if (browser.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && browser.CompletedBuild is null &&
@@ -155,37 +147,43 @@ public sealed partial class SpecialistAgent
                 throw new InvalidOperationException("C-Sweet QA encountered an unsupported interactive tool approval. " +
                     "Observed commands are preserved in journal " + journal.Key + ". No approval or QA verdict was granted; escalate the harness configuration to management.");
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
-            var verdict = GameQaExecution.ValidateOutcome(outcome, prepared.Commit);
-            interactions.ValidateScenarioEvidence(outcome!);
-            BrowserAcceptance.Validate(input.Planning!, outcome!, prepared.SourceIdentity, browser.CompletedBuild);
-            BrowserAcceptance.ValidateInteractions(outcome!, policy, interactions.SatisfiedCriteria);
-            GameQaExecution.ValidateCriterionCoverage(outcome!, input.Planning!.AcceptanceCriteria);
-            await prepared.VerifyAsync(assignment, context, token);
-            var needsDecision = GameQaExecution.RequiresDecision(outcome!);
-            var latestItem = await context.Platform.Work.ReadItemAsync(new(assignment.BoardId, assignment.TaskItemId), token);
-            var latestDelivery = GameQaExecution.RequireCurrentSource(assignment, latestItem, context.InstallationId, standalone);
-            if (JsonSerializer.Serialize(delivery) != JsonSerializer.Serialize(latestDelivery) ||
-                JsonSerializer.Serialize(currentItem.Planning) != JsonSerializer.Serialize(latestItem.Planning))
-                throw new InvalidOperationException("QA planning or delivery changed during validation; no verdict was accepted.");
-            var reportOutput = standalone ? JsonSerializer.SerializeToElement(outcome) :
-                JsonSerializer.SerializeToElement(GameQaExecution.DeliveryReport(outcome!, delivery, prepared.Commit),
-                    new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            var completedOutcome = needsDecision
-                ? GameQaExecution.DecisionOutcome(assignment, outcome!)
-                : new WorkExecutionOutcomeV1(assignment.StageExecutionId, assignment.AttemptId,
-                    WorkExecutionDispositions.Completed, verdict, GameQaExecution.StatusSummary(outcome!.Summary), reportOutput,
-                    new[] { new WorkExecutionEvidence("commit", "Independently tested source", prepared.Commit) }.Concat(browser.ExecutionEvidence).ToArray(), []);
-            if (standalone)
-                completedOutcome = await SaveStandaloneQaAsync(assignment, input, outcome!, stateKey, context, token);
-            await new RevisionSafeProjectState(context.Platform).MergeAsync<GameQaReceipt>(stateKey,
-                "video-game.qa-code-receipt.v1", 1, current => current ?? new(completedOutcome),
-                new Dictionary<string, string>(), $"{stateKey}:validated", token);
-            await context.Platform.Work.CommentAsync(new CommentOnWorkItemRequest(assignment.BoardId, assignment.TaskItemId,
-                needsDecision
-                    ? $"Independent QA needs a decision for {prepared.Commit}. {completedOutcome.Summary}"
-                    : $"Independent QA {verdict} for {prepared.Commit}: {outcome!.Summary}", $"game-qa:{assignment.AttemptId:N}:evidence"), token);
-            await prepared.CleanupAsync(assignment, context, token);
-            return AgentWorkResult.Success(completedOutcome);
+            return await FinishReportAsync(outcome!);
+
+            async Task<AgentWorkResult> FinishReportAsync(GameQaOutcome report)
+            {
+                var verdict = GameQaExecution.ValidateOutcome(report, prepared.Commit);
+                interactions.ValidateScenarioEvidence(report);
+                BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
+                BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
+                GameQaExecution.ValidateCriterionCoverage(report, input.Planning!.AcceptanceCriteria);
+                await prepared.VerifyAsync(assignment, context, token);
+                var needsDecision = GameQaExecution.RequiresDecision(report);
+                var latestItem = await context.Platform.Work.ReadItemAsync(new(assignment.BoardId, assignment.TaskItemId), token);
+                var latestDelivery = GameQaExecution.RequireCurrentSource(assignment, latestItem, context.InstallationId, standalone);
+                if (JsonSerializer.Serialize(delivery) != JsonSerializer.Serialize(latestDelivery) ||
+                    JsonSerializer.Serialize(currentItem.Planning) != JsonSerializer.Serialize(latestItem.Planning))
+                    throw new InvalidOperationException("QA planning or delivery changed during validation; no verdict was accepted.");
+                GameQaReceipt receipt;
+                if (standalone)
+                    receipt = await SaveStandaloneQaReceiptAsync(assignment, input, report, stateKey, context, token);
+                else
+                {
+                    var reportOutput = JsonSerializer.SerializeToElement(GameQaExecution.DeliveryReport(report, delivery, prepared.Commit),
+                        new JsonSerializerOptions(JsonSerializerDefaults.Web));
+                    var comment = GameQaComment.FromReport(report, needsDecision);
+                    var completedOutcome = needsDecision ? GameQaExecution.DecisionOutcome(assignment, report)
+                        : new WorkExecutionOutcomeV1(assignment.StageExecutionId, assignment.AttemptId,
+                            WorkExecutionDispositions.Completed, verdict, comment.Body, reportOutput,
+                            [new WorkExecutionEvidence("commit", "Independently tested source", prepared.Commit), .. browser.ExecutionEvidence], []);
+                    var saved = await new RevisionSafeProjectState(context.Platform).MergeAsync<GameQaReceipt>(stateKey,
+                        "video-game.qa-code-receipt.v1", 1, current => current ?? new(completedOutcome, PendingComment: comment),
+                        new Dictionary<string, string>(), $"{stateKey}:validated", token);
+                    receipt = saved.Payload;
+                }
+                var result = await GameQaComment.PublishAsync(assignment, receipt, stateKey, context, token);
+                await prepared.CleanupAsync(assignment, context, token);
+                return AgentWorkResult.Success(result);
+            }
         }
         catch (OperationCanceledException) { throw; }
         catch (HttpRequestException transport)
@@ -207,7 +205,8 @@ public sealed partial class SpecialistAgent
     }
 }
 
-internal sealed record GameQaReceipt(WorkExecutionOutcomeV1? Outcome, GameQaOutcome? ValidatedReport = null);
+internal sealed record GameQaReceipt(WorkExecutionOutcomeV1? Outcome, GameQaOutcome? ValidatedReport = null,
+    GameQaComment? PendingComment = null);
 internal sealed record GameQaOutcome(string SourceCommitSha, string Summary, bool Passed,
     IReadOnlyList<GitValidationResult> Validations, IReadOnlyList<string> Findings)
 {
@@ -416,7 +415,7 @@ internal static partial class GameQaExecution
             [DecisionRequiredDiagnostic, .. unverifiable.Select(x => "Unverifiable: " + Excerpt(x.Criterion, 300))]);
     }
 
-    private static string Excerpt(string value, int length)
+    internal static string Excerpt(string value, int length)
     {
         value = value.Replace('\r', ' ').Replace('\n', ' ').Trim();
         return value.Length <= length ? value : value[..(length - 3)] + "...";

@@ -97,7 +97,8 @@ public sealed class StandaloneQaTests
                 if (!lost && loseAt == "submit") { lost = true; throw new IOException("Submit reply lost"); }
                 return Task.FromResult(artifact);
             });
-        Task<WorkExecutionOutcomeV1> Run(GameQaOutcome report) => SpecialistAgent.SaveStandaloneQaAsync(assignment, input, report, "qa-state", runtime.CreateContext(), default);
+        async Task<WorkExecutionOutcomeV1> Run(GameQaOutcome report) =>
+            (await SpecialistAgent.SaveStandaloneQaReceiptAsync(assignment, input, report, "qa-state", runtime.CreateContext(), default)).Outcome!;
         await Assert.ThrowsAsync<IOException>(() => Run(Passed()));
         var completed = await Run(Passed() with { Summary = "A regenerated report must not replace saved observations" });
         Assert.Equal("completed", completed.OutcomeCode);

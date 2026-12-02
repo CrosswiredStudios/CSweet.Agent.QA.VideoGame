@@ -130,6 +130,15 @@ public sealed class BrowserRecoveryTests
     public Task Browser_QA_uses_the_assigned_VM_with_no_compute_calls_and_redelivery_keeps_one_verdict(string scenario)
         => RunRecoveryAsync(false, scenario);
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-comment-accepted")]
+    [InlineData("local-comment-shorten")]
+    [InlineData("local-comment-rejected-twice")]
+    [InlineData("local-comment-interrupted")]
+    [InlineData("local-comment-legacy-retry")]
+    public Task Prism_Breaker_QA_keeps_the_full_report_and_finishes_after_comment_feedback(string scenario)
+        => RunRecoveryAsync(false, scenario);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -427,10 +436,23 @@ public sealed class BrowserRecoveryTests
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
                 var calls = 0;
+                var commentScenario = scenario.StartsWith("local-comment-", StringComparison.Ordinal);
+                var summary = commentScenario ? File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
+                    "Fixtures", "prism-breaker-15-qa-summary.txt")) : "Independent Chromium run observed the candidate.";
                 runtime.RegisterCapability<CommentOnWorkItemRequest, WorkItemComment>(WorkItemCapabilities.Comment, (request, _) =>
                 {
                     comments++;
+                    Assert.Equal($"game-qa:{dispatch.AttemptId:N}:evidence", request.IdempotencyKey);
+                    Assert.InRange(request.Body.Length, 1, 400);
+                    Assert.DoesNotContain("HOW TO READ THE VALIDATIONS LIST", request.Body);
+                    if (scenario == "local-comment-legacy-retry" && comments == 1)
+                        throw new OperationCanceledException();
+                    if (scenario == "local-comment-rejected-twice" || scenario == "local-comment-shorten" && comments == 1)
+                        throw new PlatformCapabilityException(WorkItemCapabilities.Comment, PlatformCapabilityErrorCode.ValidationFailed,
+                            "JSON Schema validation failed: $.body is too long.");
+                    if (scenario == "local-comment-shorten") Assert.True(request.Body.Length < 50);
                     commentKeys.Add(request.IdempotencyKey!);
+                    if (scenario == "local-comment-interrupted" && comments == 1) throw new OperationCanceledException();
                     return Task.FromResult(JsonSerializer.Deserialize<WorkItemComment>("{}")!);
                 }).RegisterCapability<CleanupGitWorkspaceRequest, GitWorkspaceCleanupResult>(GitWorkspaceCapabilities.Cleanup,
                     (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
@@ -446,7 +468,7 @@ public sealed class BrowserRecoveryTests
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
                     return Tool("submit_qa_report", new
                     {
-                        passed = true, summary = "Independent Chromium run observed the candidate.",
+                        passed = true, summary,
                         findings = Array.Empty<string>(),
                         validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "Observed visible canvas") },
                         criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
@@ -495,10 +517,30 @@ public sealed class BrowserRecoveryTests
                     "awaiting-compute-preparation", "The previous QA version waited for an Office workspace.",
                     JsonSerializer.SerializeToElement(new { reason = "office_compute_capacity_unavailable" }), [], []);
                 var retry = dispatch with { PriorOutcomes = [waiting] };
+                if (scenario is "local-comment-interrupted" or "local-comment-legacy-retry")
+                {
+                    try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry); }
+                    catch (OperationCanceledException) { }
+                    if (scenario == "local-comment-legacy-retry")
+                    {
+                        Assert.Empty(commentKeys);
+                        const string reason = "QA could not invoke work.item.comment (ValidationFailed): JSON Schema validation failed: $.body is too long.";
+                        var blocked = new WorkExecutionOutcomeV1(retry.StageExecutionId, retry.AttemptId,
+                            WorkExecutionDispositions.Blocked, "blocked", reason,
+                            JsonSerializer.SerializeToElement(new { qaProcessingError = reason }), [], []);
+                        dispatch = retry = retry with { PriorOutcomes = [blocked], AttemptId = Guid.NewGuid() };
+                    }
+                    else Assert.Single(commentKeys);
+                    host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                }
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
                 Assert.True(verdict.OutcomeCode == "passed", verdict.Summary);
+                Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
+                Assert.Equal(scenario == "local-comment-rejected-twice",
+                    verdict.Diagnostics.Any(x => x.Contains("rejected both QA comment lengths")));
+                Assert.Equal(retry.AttemptId, verdict.AttemptId);
                 Assert.Contains(verdict.Evidence, item => item.Kind == "qa-runtime-browser" && item.Value.Contains(launches[0].BuildHash));
                 Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
                 Assert.Equal(localScenario ? 2 : 1, launches.Count);
@@ -512,8 +554,10 @@ public sealed class BrowserRecoveryTests
                 Assert.True(reply.Succeeded, reply.Error);
                 Assert.Equal(verdict.AttemptId, reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!.AttemptId);
                 Assert.Equal(localScenario ? 2 : 1, launches.Count);
-                Assert.Single(commentKeys);
-                Assert.Equal(1, comments);
+                Assert.Equal(scenario == "local-comment-rejected-twice" ? 0 : 1, commentKeys.Count);
+                Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
+                    "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
+                Assert.Equal(localScenario ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);
                 return;

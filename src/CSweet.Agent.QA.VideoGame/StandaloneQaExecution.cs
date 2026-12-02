@@ -7,7 +7,7 @@ namespace CSweet.Agent.QA.VideoGame;
 
 public sealed partial class SpecialistAgent
 {
-    internal static async Task<WorkExecutionOutcomeV1> SaveStandaloneQaAsync(WorkExecutionAssignment assignment,
+    internal static async Task<GameQaReceipt> SaveStandaloneQaReceiptAsync(WorkExecutionAssignment assignment,
         WorkExecutionInputV1 input, GameQaOutcome outcome, string stateKey, AgentRuntimeContext context, CancellationToken token)
     {
         GameQaExecution.ValidateOutcome(outcome, outcome.SourceCommitSha);
@@ -15,14 +15,16 @@ public sealed partial class SpecialistAgent
         var store = new RevisionSafeProjectState(context.Platform);
         var saved = await store.MergeAsync<GameQaReceipt>(stateKey, "video-game.qa-code-receipt.v1", 1,
             current => current ?? new(null, outcome), new Dictionary<string, string>(), $"{stateKey}:executed", token);
-        if (saved.Payload.Outcome is { } completed) return completed;
+        if (saved.Payload.Outcome is not null) return saved.Payload;
         // Persist the observed report before external artifact writes. Lost replies reuse exactly this evidence.
-        var final = await CompleteStandaloneQaAsync(assignment, input, saved.Payload.ValidatedReport
-            ?? throw new InvalidOperationException("The durable QA execution report is unavailable."), context, token);
+        var report = saved.Payload.ValidatedReport
+            ?? throw new InvalidOperationException("The durable QA execution report is unavailable.");
+        var final = await CompleteStandaloneQaAsync(assignment, input, report, context, token);
         var finalized = await store.MergeAsync<GameQaReceipt>(stateKey, "video-game.qa-code-receipt.v1", 1,
-            current => current?.Outcome is not null ? current : new(final, current?.ValidatedReport ?? outcome),
+            current => current?.Outcome is not null ? current : new(final, report,
+                GameQaComment.FromReport(report, GameQaExecution.RequiresDecision(report))),
             new Dictionary<string, string>(), $"{stateKey}:completed", token);
-        return finalized.Payload.Outcome!;
+        return finalized.Payload;
     }
     internal static async Task<WorkExecutionOutcomeV1> CompleteStandaloneQaAsync(WorkExecutionAssignment assignment,
         WorkExecutionInputV1 input, GameQaOutcome outcome, AgentRuntimeContext context, CancellationToken token)
@@ -36,7 +38,7 @@ public sealed partial class SpecialistAgent
         {
             var findings = outcome.Findings.Concat(outcome.Criteria.Where(x => !x.Satisfied).Select(x => x.Criterion + ": " + x.Evidence)).ToArray();
             return new(assignment.StageExecutionId, assignment.AttemptId, WorkExecutionDispositions.Blocked,
-                "blocked", "Independent QA failed: " + outcome.Summary, JsonSerializer.SerializeToElement(outcome), [evidence], findings);
+                "blocked", GameQaComment.FromReport(outcome, false).Body, JsonSerializer.SerializeToElement(outcome), [evidence], findings);
         }
         if (!input.AllowedOutcomeCodes.Contains("completed", StringComparer.Ordinal))
             throw new InvalidOperationException("The assigned standalone QA policy does not accept reviewed document completion.");
