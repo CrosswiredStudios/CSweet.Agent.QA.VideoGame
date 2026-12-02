@@ -19,8 +19,8 @@ internal static class GameQaReport
                 GameQaExecution.ValidateOutcome(report, commit);
                 var path = ReportPath(workspace);
                 Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-                await File.WriteAllTextAsync(path, JsonSerializer.Serialize(report, JsonOptions), cancellationToken);
                 if (checkpoint is not null) await checkpoint(report, cancellationToken);
+                await File.WriteAllTextAsync(path, JsonSerializer.Serialize(report, JsonOptions), cancellationToken);
                 return new Submission(true, "saved", "QA report saved. Source-integrity checks and delivery gates still apply.");
             },
             "submit_qa_report",

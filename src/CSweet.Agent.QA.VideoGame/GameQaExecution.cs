@@ -82,12 +82,11 @@ public sealed partial class SpecialistAgent
                 async (report, ct) => {
                     if (browser.Pending || interactions.Pending) throw new InvalidOperationException("Browser compute is pending; finish this turn without submitting a verdict.");
                     if (browser.Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish this turn without a verdict. QA resumes automatically when compute is ready.");
-                    if ((browser.Failed || interactions.Failed) && report.Passed) throw new InvalidOperationException("The exact web build failed browser checks; report its defects before requesting another build.");
                     interactions.ValidateScenarioEvidence(report);
                     BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
                     BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
-                });
+                }, ValidateBrowserResult);
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, null,
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
@@ -159,9 +158,17 @@ public sealed partial class SpecialistAgent
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
             return await FinishReportAsync(outcome!);
 
+            void ValidateBrowserResult(GameQaOutcome report)
+            {
+                if (!report.Passed) return;
+                if (browser.Failed) throw new InvalidOperationException("The exact web build failed browser checks; report the smoke-test failure.");
+                if (interactions.Failed) throw new InvalidOperationException(interactions.FailureFeedback);
+            }
+
             async Task<AgentWorkResult> FinishReportAsync(GameQaOutcome report)
             {
                 var verdict = GameQaExecution.ValidateOutcome(report, prepared.Commit);
+                ValidateBrowserResult(report);
                 interactions.ValidateScenarioEvidence(report);
                 BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
                 BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);

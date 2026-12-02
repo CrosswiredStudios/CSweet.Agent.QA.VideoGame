@@ -72,8 +72,8 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         AIFunctionFactory.Create(async (string repositoryId, string script, CancellationToken token) =>
             await Select(repositoryId).Scripts.Tool().InvokeAsync(new() { ["script"] = script }, token),
             "save_browser_test_script", "Save an independent Playwright async function body for one assigned repositoryId. It receives page, context, origin and check(name,boolean,evidence,{criterion,kind}): criterion is the zero-based acceptance criterion the check serves; kind 'assertion' (satisfied means as required) or 'observation' (records a value, never fails). Use actual application APIs and input. page.evaluate needs one serialized argument; outer variables are unavailable. Never substitute an injected shim for application behavior. No source edits or shell quoting. Returns a repository-relative testScriptPath."),
-        AIFunctionFactory.Create(async (string repositoryId, string testScriptPath, CancellationToken token) =>
-            await Select(repositoryId).Interactions.Tool(onPending).InvokeAsync(new() { ["testScriptPath"] = testScriptPath }, token),
+        AIFunctionFactory.Create(async (string repositoryId, string testScriptPath, CancellationToken token, string? repairReason = null) =>
+            await Select(repositoryId).Interactions.Tool(onPending).InvokeAsync(new() { ["testScriptPath"] = testScriptPath, ["repairReason"] = repairReason }, token),
             "test_web_interactions", "Run the saved Playwright test against this repository's completed test_web_build production artifact. Supply assigned repositoryId and repository-relative testScriptPath. Real input/measurements only; at most 24 named checks and 22 seconds. Runs are budgeted per stage. Pending means finish the turn without a verdict; no polling. " + GameQaInteractionTesting.ProbeGuidance),
         AIFunctionFactory.Create(async (string repositoryId, CancellationToken token) =>
             await Select(repositoryId).Interactions.ScenarioTool(Select(repositoryId).Scripts, onPending).InvokeAsync(new(), token),
@@ -109,8 +109,10 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         if (Pending) throw new InvalidOperationException("Browser compute is pending; no aggregate QA verdict is accepted.");
         if (Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish without a verdict. QA resumes automatically when compute is ready.");
         if (!report.Passed) return;
-        if (repositories.Values.Any(r => r.Browser.Failed || r.Interactions.Failed))
+        if (repositories.Values.Any(r => r.Browser.Failed))
             throw new InvalidOperationException("Retained exact-build browser checks failed; preserve the defects in the report.");
+        foreach (var repository in repositories.Values)
+            if (repository.Interactions.Failed) throw new InvalidOperationException(repository.Interactions.FailureFeedback);
         foreach (var repository in repositories.Values)
             repository.Interactions.ValidateScenarioEvidence(report);
         BrowserAcceptance.ValidateInteractions(report, Policy,
