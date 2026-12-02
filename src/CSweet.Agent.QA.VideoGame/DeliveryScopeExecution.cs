@@ -17,7 +17,7 @@ public sealed partial class SpecialistAgent
                 throw new InvalidOperationException("Configure an approved QA provider."), Settings.GetString("llmModel")));
             return await RunDeliveryScopeAsync(assignment, context, client, token,
                 ResolveContextWindowTokens(Settings), ResolveOutputTokens(Settings),
-                ResolveOutputTokens(Settings));
+                ResolveOutputTokens(Settings), browserRuntime);
         }
         catch (OperationCanceledException) { throw; }
         catch (Exception error) when (error is not OutOfMemoryException)
@@ -26,7 +26,7 @@ public sealed partial class SpecialistAgent
 
     internal static async Task<AgentWorkResult> RunDeliveryScopeAsync(WorkExecutionAssignment assignment,
         AgentRuntimeContext context, IChatClient client, CancellationToken token, int contextTokens = GameQaHarness.MaxContextWindowTokens, int outputTokens = GameQaHarness.MaxOutputTokens,
-        int reportOutputTokens = GameQaHarness.MaxOutputTokens)
+        int reportOutputTokens = GameQaHarness.MaxOutputTokens, Func<QaBrowserRuntime>? browserRuntime = null)
     {
         try
         {
@@ -43,7 +43,10 @@ public sealed partial class SpecialistAgent
             var unavailable = browsers.Unavailable ?? (browsers.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && !browsers.HasCompletedBuild
                 ? await BrowserComputeReadiness.UnavailableReasonAsync(assignment.WorkstreamId, context, token) : null);
             if (unavailable is not null) return AgentWorkResult.Success(BrowserComputeReadiness.WaitOutcome(assignment, unavailable));
-            await using var shell = GameQaHarness.CreateShell(workspace.Path);
+            var workerBrowser = browserRuntime?.Invoke();
+            workerBrowser?.RequireForLocalCheck(!browsers.UsesSeparateCompute && !browsers.HasCompletedBuild &&
+                BrowserAcceptance.Required(input.Planning!));
+            await using var shell = GameQaHarness.CreateShell(workspace.Path, workerBrowser);
             using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
             void Validate(GameQaOutcome report) { _ = DeliveryScopeEvidence.Bind(report, candidate); browsers.Validate(report); }
             var reportTool = GameQaReport.CreateTool(workspace.Path, candidate.Digest, input.Planning!.AcceptanceCriteria,

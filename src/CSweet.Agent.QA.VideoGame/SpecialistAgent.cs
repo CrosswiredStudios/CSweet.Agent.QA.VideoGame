@@ -6,15 +6,20 @@ namespace CSweet.Agent.QA.VideoGame;
 public sealed partial class SpecialistAgent : VideoGameSpecialistAgentBase
 {
     private readonly Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>> runLocalBrowser;
-    public SpecialistAgent() : this(LocalQaBrowser.ExecuteAsync) { }
-    internal SpecialistAgent(Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>> runLocalBrowser) =>
+    private readonly Func<QaBrowserRuntime>? browserRuntime;
+    public SpecialistAgent() : this(LocalQaBrowser.ExecuteAsync, QaBrowserRuntime.ForWorker) { }
+    internal SpecialistAgent(Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>> runLocalBrowser,
+        Func<QaBrowserRuntime>? browserRuntime = null)
+    {
         this.runLocalBrowser = runLocalBrowser;
+        this.browserRuntime = browserRuntime;
+    }
 
     internal const int DefaultContextWindowTokens = 256_000;
     internal const int DefaultOutputTokens = 128_000;
     private const int MinimumOutputTokens = 1_000;
     public override string AgentId => "com.csweet.video-game-qa";
-    public override string Version => "5.10.4";
+    public override string Version => "5.10.5";
     protected override AgentConfigurationBuilder Configure(AgentConfigurationBuilder builder) =>
         base.Configure(builder)
             .Number("maxContextWindowTokens", "Maximum context-window tokens", required: true,
