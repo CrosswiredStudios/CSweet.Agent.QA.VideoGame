@@ -1,0 +1,13 @@
+{
+  "summary": "Verdict: PASS on the assigned commit 75a27ae1a9831ef087ec52238d39f5174457b9e0 (target csweet/story/1f1f496347c44bf585bf79dbe8d20b08). I verified this snapshot only and claim no merge or branch membership. Nothing failed against the candidate: the smoke run reported zero console errors and the scenario run on the candidate's served root reported 48/48 checks passed, so findings is empty.",
+  "passed": true,
+  "findings": [],
+  "consoleError": "QA-NEGATIVE-CONTROL console error injected to prove the runner observes console failures",
+  "checks": [
+    "runner.negative_control_fails_when_canvas_is_absent",
+    "runner.negative_control_fails_when_type_module_entry_is_absent",
+    "runner.negative_control_fails_when_webgl2_context_is_lost",
+    "runner.negative_control_fails_when_a_console_error_occurred",
+    "runner.negative_control_reports_which_checks_it_rejected"
+  ]
+}
