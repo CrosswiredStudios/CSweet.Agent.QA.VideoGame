@@ -156,6 +156,14 @@ public sealed class BrowserRecoveryTests
     public Task Authored_probe_repair_on_the_last_run_submits_one_exact_build_verdict(string scenario) =>
         RunRecoveryAsync(false, scenario);
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-console-recovered")]
+    [InlineData("local-console-product-error")]
+    public Task Prism_Breakout_QA_retries_the_console_control_and_delivers_one_verified_verdict(string scenario) =>
+        RunRecoveryAsync(false, scenario);
+
+    private sealed record ConsoleIncident(string Summary, bool Passed, string[] Findings, string ConsoleError, string[] Checks);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -170,6 +178,15 @@ public sealed class BrowserRecoveryTests
         var digest = new string('a', 64);
         var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
         var local = scenario.StartsWith("local-", StringComparison.Ordinal);
+        var consoleControl = scenario.StartsWith("local-console-", StringComparison.Ordinal);
+        var productError = scenario == "local-console-product-error";
+        var recovering = false;
+        var incident = consoleControl ? JsonSerializer.Deserialize<ConsoleIncident>(File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "prism-breakout-11-qa-console.json")), json) : null;
+        var injected = incident?.ConsoleError;
+        var checkName = incident?.Checks[3];
+        var legacyScript = $"await page.goto(origin); await page.evaluate(() => console.error('{injected}')); check('{checkName}', true, 'fixture detector observed the error', {{criterion:0}});";
+        var correctedScript = legacyScript.Replace($"await page.evaluate(() => console.error('{injected}'))", "await emitControlConsoleError()");
         var localScenario = scenario == "local-scenario";
         var probeRepair = scenario.StartsWith("local-probe-", StringComparison.Ordinal);
         var repairFails = probeRepair && scenario != "local-probe-corrected";
@@ -507,6 +524,29 @@ public sealed class BrowserRecoveryTests
                         File.WriteAllText(Path.Combine(root, "dist", "index.html"), "<canvas></canvas>");
                         return Tool("test_web_build", new { buildDirectory = "dist", viewportWidths = new[] { 1280 }, requireWebGl = false });
                     }
+                    if (consoleControl)
+                    {
+                        var script = recovering ? correctedScript : legacyScript;
+                        if (call == 2) return Tool("save_browser_test_script", new { script });
+                        if (call == 3) return Tool("test_web_interactions", new {
+                            testScriptPath = "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs",
+                            repairReason = recovering ? "Repeat the original console detector with the runner-issued event." : null });
+                        if (!recovering && call >= 4)
+                        {
+                            if (call == 5) Assert.Contains(injected, request.GetProperty("messages").ToString());
+                            return Tool("submit_qa_report", new { incident!.Passed, incident.Summary, incident.Findings,
+                                validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "48/48 scenario checks passed") },
+                                criteria = new[] { new GameQaCriterion("Boots in browser", true, "Independent Chromium smoke passed") } });
+                        }
+                        if (recovering && productError && call == 5)
+                        {
+                            Assert.Contains("Unexpected application error", request.GetProperty("messages").ToString());
+                            return Tool("submit_qa_report", new { passed = false, summary,
+                                findings = new[] { "Unexpected application error" },
+                                validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Unexpected application error") },
+                                criteria = new[] { new GameQaCriterion("Boots in browser", false, "Unexpected application error") } });
+                        }
+                    }
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
                     if (probeRepair)
                     {
@@ -583,6 +623,14 @@ public sealed class BrowserRecoveryTests
                         result = new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", passed,
                             [new("offscreen target", passed, passed ? "bound framebuffer" : "null")], [], "", 0);
                     }
+                    if (consoleControl && run.Script is not null)
+                    {
+                        var controlled = run.Script == correctedScript;
+                        result = new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture",
+                            controlled && !productError, incident!.Checks.Select(name => new GameQaInteractionTesting.Check(name, true, "fixture detector observed the rejection", 0)).ToArray(),
+                            controlled ? productError ? ["Unexpected application error"] : [] : [injected!], "", 0,
+                            ConsoleErrorControl: controlled ? "csweet-qa-control-" + run.RequestId : null);
+                    }
                     using var buffer = new MemoryStream();
                     using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                     {
@@ -605,6 +653,19 @@ public sealed class BrowserRecoveryTests
                     "awaiting-compute-preparation", "The previous QA version waited for an Office workspace.",
                     JsonSerializer.SerializeToElement(new { reason = "office_compute_capacity_unavailable" }), [], []);
                 var retry = dispatch with { PriorOutcomes = [waiting] };
+                if (consoleControl)
+                {
+                    var first = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                    var blocked = first.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                    Assert.Equal("blocked", blocked.OutcomeCode);
+                    Assert.Contains(injected, blocked.Summary);
+                    recovering = true;
+                    calls = 0;
+                    dispatch = retry = dispatch with { AttemptId = Guid.NewGuid(), PriorOutcomes = [blocked] };
+                    host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                    configured = await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
+                    Assert.True(configured.Succeeded, configured.Error);
+                }
                 if (scenario is "local-comment-interrupted" or "local-comment-legacy-retry")
                 {
                     try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry); }
@@ -633,14 +694,14 @@ public sealed class BrowserRecoveryTests
                     Assert.Empty(launches);
                     return;
                 }
-                Assert.True(verdict.OutcomeCode == (repairFails ? "failed" : "passed"), verdict.Summary);
+                Assert.True(verdict.OutcomeCode == (repairFails || productError ? "failed" : "passed"), verdict.Summary);
                 Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
                 Assert.Equal(scenario == "local-comment-rejected-twice",
                     verdict.Diagnostics.Any(x => x.Contains("rejected both QA comment lengths")));
                 Assert.Equal(retry.AttemptId, verdict.AttemptId);
                 Assert.Contains(verdict.Evidence, item => item.Kind == "qa-runtime-browser" && item.Value.Contains(launches[0].BuildHash));
                 Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
-                var expectedLaunches = probeRepair ? 4 : localScenario ? 2 : 1;
+                var expectedLaunches = consoleControl ? 3 : probeRepair ? 4 : localScenario ? 2 : 1;
                 Assert.Equal(expectedLaunches, launches.Count);
                 if (probeRepair) Assert.All(launches, launch => Assert.Equal(launches[0].BuildHash, launch.BuildHash));
                 if (localScenario)
@@ -657,6 +718,7 @@ public sealed class BrowserRecoveryTests
                 Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
                 if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
+                else if (consoleControl) Assert.Equal(productError ? 5 : 4, calls);
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : 10, calls);
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);

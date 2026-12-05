@@ -17,7 +17,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 {
     private readonly GameQaBehavioralPolicy policy = policy ?? GameQaBehavioralPolicy.Unbounded;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private const string RunnerVersion = "6";
+    private const string RunnerVersion = "7";
     internal const string ProbeGuidance =
         "Assert a reaction only after input or an observed event reaches its prerequisite. " +
         "If the probe never reaches that prerequisite, record what happened as check(name, false, evidence, { criterion: index, kind: 'inconclusive' }). " +
@@ -35,12 +35,32 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     private const string RepairGuidance = "If your own measurement or script is wrong, save a corrected script and call test_web_interactions " +
         "with testScriptPath and repairReason explaining the mistake. Keep the failed assertion names and criterion indexes, " +
         "and measure the same behavior. One correction can run on this build even after the ordinary run budget is spent.";
-    internal string FailureFeedback => "The exact web build failed browser checks. " +
-        (CanRepair ? RepairGuidance : "Report the unresolved evidence in a nonpassing QA report.");
+    internal string FailureFeedback
+    {
+        get
+        {
+            var report = state?.Report;
+            var failures = (report?.Errors ?? []).Select(error => "Browser error: " + error)
+                .Concat((report?.Checks ?? []).Where(c => IsAssertion(c) && !c.Satisfied)
+                    .Select(c => c.Name + ": " + Excerpt(c.Evidence, 160)))
+                .Concat((state?.Repair?.Checks ?? []).Select(c => "Pending recheck: " + c.Name));
+            return "The exact web build failed browser checks. " + string.Join("; ", failures.Take(12)) + ". " +
+                (CanRepair || CanRepeatConsoleControl ? RepairGuidance : "Report the unresolved evidence in a nonpassing QA report.");
+        }
+    }
     private bool CanRepair => state is { Complete: true } last && last.Run <= policy.MaximumRuns &&
         last.Script != ScenarioScript && last.Report is { Errors.Count: 0 } report &&
         (last.Repair is not null || !report.Passed &&
             (report.ScriptError is not null || report.Checks.Any(c => IsAssertion(c) && !c.Satisfied)));
+    // A stopped legacy probe may have emitted its fixture error directly on the monitored page.
+    // Keep that receipt failed until a fresh measurement repeats every assertion with the recorded runner control.
+    private bool CanRepeatConsoleControl => FollowsBlockedAttempt(assignment) &&
+        state is { Complete: true } last && last.Run <= policy.MaximumRuns && last.Script != ScenarioScript &&
+        last.Report is { Passed: false, ScriptError: null, Errors.Count: 1 } report &&
+        last.Script.Contains("console.error", StringComparison.Ordinal) &&
+        last.Script.Contains(report.Errors[0], StringComparison.Ordinal) &&
+        report.Checks.Any(IsAssertion) && report.Checks.Where(IsAssertion).All(c => c.Satisfied);
+
     private static bool IsAssertion(Check check) => check.Kind is null or "assertion";
     /// <summary>Why the latest run produced no usable result (QA's own test or its tooling), if it did not.</summary>
     internal string? HarnessError => state?.HarnessError ?? state?.Report?.ScriptError;
@@ -131,18 +151,28 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             if(state is {Complete:false})throw new InvalidOperationException("Resume the existing behavioral test before starting another.");
             if (state is not null) ValidateBinding();
             var repair = state?.Repair;
-            var correcting = CanRepair && !string.IsNullOrWhiteSpace(repairReason) && script != ScenarioScript;
+            var repeatConsoleControl = CanRepeatConsoleControl && !string.IsNullOrWhiteSpace(repairReason) && script.Contains("emitControlConsoleError", StringComparison.Ordinal);
+            var correcting = (CanRepair || repeatConsoleControl) && !string.IsNullOrWhiteSpace(repairReason) && script != ScenarioScript;
+            if (CanRepeatConsoleControl && !repeatConsoleControl)
+                return new { pending = false, budgetSpent = false, evidence = Evidence, instruction =
+                    "Repeat the original assertion names and criteria with emitControlConsoleError() and repairReason, or submit a nonpassing report." };
             if((state?.Run??0)>=policy.MaximumRuns && !correcting)
                 return new {pending=false,budgetSpent=true,evidence=Evidence,instruction=
                     (CanRepair ? RepairGuidance + " Otherwise " : $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. ") +
                     "Call submit_qa_report now from the evidence you have: pass the criteria your evidence supports, report observed defects as findings, "+
                     "and mark a criterion unverifiable (with missingEvidence) only if its evidence truly cannot be observed here."};
-            if (CanRepair && (correcting || Failed))
+            if (repeatConsoleControl)
+            {
+                var required = (repair?.Checks ?? []).Concat(state!.Report!.Checks.Where(IsAssertion))
+                    .DistinctBy(c => (c.Name, c.Criterion)).ToArray();
+                repair = new(Excerpt(repairReason!, 600), required, RequiresConsoleControl: true);
+            }
+            else if (CanRepair && (correcting || Failed))
             {
                 var required = (repair?.Checks ?? []).Concat(state!.Report!.Checks.Where(c => IsAssertion(c) && !c.Satisfied))
                     .DistinctBy(c => (c.Name, c.Criterion)).ToArray();
                 repair = new(correcting ? Excerpt(repairReason!, 600) : "Follow-up to a failed authored assertion",
-                    required);
+                    required, repair?.RequiresConsoleControl ?? false);
             }
             var next = new State(journal.Identity, source.Commit, build.BuildSha256, build.EnvironmentId ?? Guid.Empty, hash, script,
                 Run: checked((state?.Run ?? 0) + 1), Cursor: state?.Cursor ?? 0, RunnerVersion: RunnerVersion,
@@ -170,7 +200,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         if(Pending)onPending?.Invoke();
         return new {pending=Pending,budgetSpent=false,evidence=Evidence,instruction=Pending ?
             "Finish the turn without a verdict; compute events resume QA. Do not poll." : CompletedInstruction()};
-    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
+    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. To test whether the candidate detects a console error, call await emitControlConsoleError() after installing the candidate detector. Assert its actual reaction. The runner records its unique injected event separately. Direct console.error calls and unexpected browser errors fail the run. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
 
     /// <summary>
     /// run_scenario_contract: saves the shared scenario script as an ordinary source-bound draft (so continuation restores
@@ -361,6 +391,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         {
             var assertions = report.Checks.Where(IsAssertion).ToArray();
             var verified = report.Passed && report.ScriptError is null && report.Errors.Count == 0 &&
+                (!outstanding.RequiresConsoleControl || report.ConsoleErrorControl is not null) &&
                 assertions.Any(c => c.Satisfied) && outstanding.Checks.All(original => assertions.Any(
                     c => c.Satisfied && c.Name == original.Name && c.Criterion == original.Criterion));
             await journal.RecordAsync("browser-check-repair", outstanding.Reason,
@@ -380,10 +411,18 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         var files=new Dictionary<string,string>{{"runner.cjs",Resource("qa-interactions.cjs")},{"run.py",Resource("qa-interactions.py")},
             {"qa-request-policy.cjs",Resource("qa-request-policy.cjs")},{"test.cjs",state!.Script}};
         var script="set -eu\nmkdir -p "+ChecksRoot+"/evidence\n"+string.Join("\n",files.Select(file=>
-            "printf '%s' '"+Convert.ToBase64String(Encoding.UTF8.GetBytes(file.Value))+"' | base64 -d > "+ChecksRoot+"/"+file.Key));
+            "printf '%s' '"+CompressedBase64(file.Value)+"' | base64 -d | gzip -dc > "+ChecksRoot+"/"+file.Key));
         if(Encoding.UTF8.GetByteCount(script)>32000)throw new InvalidOperationException("The behavioral script exceeds the compute transfer budget; split the checks.");
         return new(Guid.NewGuid(),"/bin/sh","/var/lib/csweet-compute/work",["-c",script],30,8192);
     }
+    private static string CompressedBase64(string text)
+    {
+        using var bytes = new MemoryStream();
+        using (var gzip = new GZipStream(bytes, CompressionLevel.Fastest, leaveOpen: true))
+            gzip.Write(Encoding.UTF8.GetBytes(text));
+        return Convert.ToBase64String(bytes.ToArray());
+    }
+
     internal ComputeCommand RunCommand()
     {
         var requestId=Guid.NewGuid();
@@ -491,13 +530,13 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         int Run=1,int Cursor=0,int Step=0,Request? Request=null,Guid? OperationId=null,Report? Report=null,int EvidenceOffset=0,bool Complete=false,Receipt? Manifest=null,string? RunnerVersion=null,int EvidenceReadRecoveries=0,
         string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,QaScenarioAssessment? ScenarioAssessment=null,
         ProbeRepair? Repair=null);
-    internal sealed record ProbeRepair(string Reason, IReadOnlyList<Check> Checks);
+    internal sealed record ProbeRepair(string Reason, IReadOnlyList<Check> Checks, bool RequiresConsoleControl = false);
     /// <summary>The most recent assertion about one acceptance criterion in this stage.</summary>
     internal sealed record CriterionResult(int Index,bool Satisfied,int Run);
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);
     internal sealed record Report(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         IReadOnlyList<Check> Checks,IReadOnlyList<string> Errors,string EvidenceSha256,int EvidenceBytes,
-        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null,string? CaptureWarning=null);
+        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null,string? CaptureWarning=null,string? ConsoleErrorControl=null);
     internal sealed record Check(string Name,bool Satisfied,string Evidence,int? Criterion=null,string? Kind=null);
     internal sealed record Receipt(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         int CheckCount,int ErrorCount,string EvidenceSha256,int EvidenceBytes);

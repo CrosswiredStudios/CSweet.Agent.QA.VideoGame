@@ -34,7 +34,32 @@ async function run(request) {
     const page = await context.newPage();
     page.setDefaultTimeout(3000);
     page.on('pageerror', error => recordError(error.message));
-    page.on('console', message => { if (message.type() === 'error') recordError(message.text()); });
+    let pendingControl;
+    page.on('console', message => {
+      if (message.type() !== 'error') return;
+      if (pendingControl && message.text() === pendingControl) {
+        report.consoleErrorControl = pendingControl;
+        pendingControl = undefined;
+      } else {
+        recordError(message.text());
+      }
+    });
+    // Only the single event issued by the runner can satisfy this control. A second
+    // event, an ordinary console error, or an exception still fails the candidate.
+    const emitControlConsoleError = async () => {
+      if (pendingControl || report.consoleErrorControl) throw Error('Use one console error control per probe.');
+      const marker = 'csweet-qa-control-' + crypto.randomUUID();
+      pendingControl = marker;
+      try {
+        await Promise.all([
+          page.waitForEvent('console', { predicate: m => m.type() === 'error' && m.text() === marker, timeout: 3000 }),
+          page.evaluate(value => console.error(value), marker)
+        ]);
+        return marker;
+      } finally {
+        pendingControl = undefined;
+      }
+    };
     page.on('requestfailed', request => recordError('Request failed: ' + request.url()));
     page.on('response', response => { if (response.status() >= 400) recordError(`HTTP ${response.status()}: ${response.url()}`); });
     page.on('websocket', socket => recordError('Unsupported WebSocket: ' + socket.url()));
@@ -66,8 +91,8 @@ async function run(request) {
       // QA may inspect and drive Playwright in this container. It must load the
       // production bundle from origin; scripts are retained for independent review.
       const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', script)(
-        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href);
+      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', 'emitControlConsoleError', script)(
+        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href, emitControlConsoleError);
     } catch (error) {
       // The authored test failing is a harness problem, not an application defect; page errors stay in errors.
       report.scriptError = String(error?.message ?? error).slice(0, 600);
