@@ -61,6 +61,27 @@ async function run(request) {
       }
     };
     page.on('requestfailed', request => recordError('Request failed: ' + request.url()));
+    // This route never overlaps a candidate URL from the original measurement. It serves one
+    // request in this isolated browser context and never changes the archived build.
+    let fixturePath, fixtureRequest;
+    const provideTestImage = async (pathname = '/__csweet_qa/' + crypto.randomUUID().replaceAll('-', '') + '/probe.png') => {
+      if (fixturePath || !/^\/__csweet_qa\/[a-f0-9]{32}\/[a-zA-Z0-9_-]{1,80}\.png$/.test(pathname))
+        throw Error('Use one runner-owned test image per check.');
+      fixturePath = pathname;
+      const url = origin + pathname;
+      await page.route(url, async route => {
+        if (route.request().resourceType() !== 'image') return route.fallback();
+        fixtureRequest = route.request();
+        await route.fulfill({status: 200, contentType: 'image/png',
+          body: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGNgYGAAAAAEAAH2FzhVAAAAAElFTkSuQmCC', 'base64')});
+      }, {times: 1});
+      return url;
+    };
+    page.on('response', response => {
+      if (fixtureRequest && response.request() === fixtureRequest && response.url() === origin + fixturePath && response.status() === 200 &&
+          response.request().resourceType() === 'image' && response.headers()['content-type'] === 'image/png')
+        report.testImagePath = fixturePath;
+    });
     page.on('response', response => { if (response.status() >= 400) recordError(`HTTP ${response.status()}: ${response.url()}`); });
     page.on('websocket', socket => recordError('Unsupported WebSocket: ' + socket.url()));
     // check(name, satisfied, evidence, { criterion, kind }): criterion is the zero-based acceptance criterion the
@@ -90,9 +111,12 @@ async function run(request) {
     try {
       // QA may inspect and drive Playwright in this container. It must load the
       // production bundle from origin; scripts are retained for independent review.
+      // A fresh QA VM may have a different checkout path. Legacy probes that inspect
+      // the committed detector can locate it using process.cwd() on remeasurement.
+      if (local && process.env.CSWEET_QA_PROBE_CWD) process.chdir(process.env.CSWEET_QA_PROBE_CWD);
       const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', 'emitControlConsoleError', script)(
-        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href, emitControlConsoleError);
+      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', 'emitControlConsoleError', 'provideTestImage', script)(
+        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href, emitControlConsoleError, provideTestImage);
     } catch (error) {
       // The authored test failing is a harness problem, not an application defect; page errors stay in errors.
       report.scriptError = String(error?.message ?? error).slice(0, 600);

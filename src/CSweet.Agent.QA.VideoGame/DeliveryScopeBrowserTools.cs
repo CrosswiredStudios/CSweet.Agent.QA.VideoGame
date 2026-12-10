@@ -72,6 +72,9 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         AIFunctionFactory.Create(async (string repositoryId, string script, CancellationToken token) =>
             await Select(repositoryId).Scripts.Tool().InvokeAsync(new() { ["script"] = script }, token),
             "save_browser_test_script", "Save an independent Playwright async function body for one assigned repositoryId. It receives page, context, origin and check(name,boolean,evidence,{criterion,kind}): criterion is the zero-based acceptance criterion the check serves; kind 'assertion' (satisfied means as required) or 'observation' (records a value, never fails). Use actual application APIs and input. page.evaluate needs one serialized argument; outer variables are unavailable. Never substitute an injected shim for application behavior. No source edits or shell quoting. Returns a repository-relative testScriptPath."),
+        AIFunctionFactory.Create(async (string repositoryId, CancellationToken token) =>
+            await Select(repositoryId).Interactions.ImageTool(onPending).InvokeAsync(new(), token),
+            "repair_missing_test_image", "Repeat the retained QA missing-image control for the assigned repository on its exact build."),
         AIFunctionFactory.Create(async (string repositoryId, string testScriptPath, CancellationToken token, string? repairReason = null) =>
             await Select(repositoryId).Interactions.Tool(onPending).InvokeAsync(new() { ["testScriptPath"] = testScriptPath, ["repairReason"] = repairReason }, token),
             "test_web_interactions", "Run the saved Playwright test against this repository's completed test_web_build production artifact. Supply assigned repositoryId and repository-relative testScriptPath. Real input/measurements only; at most 24 named checks and 22 seconds. Runs are budgeted per stage. Pending means finish the turn without a verdict; no polling. " + GameQaInteractionTesting.ProbeGuidance),

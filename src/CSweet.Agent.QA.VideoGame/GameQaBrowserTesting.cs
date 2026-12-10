@@ -136,7 +136,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     }
 
     internal async Task<LocalBrowserResult> RunLocalInteractionAsync(Guid requestId, string script, string scriptHash,
-        int criteriaCount, CancellationToken token)
+        int criteriaCount, CancellationToken token, bool useSourceWorkingDirectory = false)
     {
         var build = CompletedBuild ?? throw new InvalidOperationException("Run the Chromium smoke test first.");
         if (!LocalBuildPresent)
@@ -145,7 +145,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         if (Convert.ToHexStringLower(SHA256.HashData(bytes)) != build.BuildSha256)
             throw new InvalidOperationException("The local build changed after the Chromium smoke check. Restore the exact tested build.");
         var result = await localRunner!(new(bytes, requestId, source.Commit, build.BuildSha256, build.Widths, build.RequireWebGl,
-            script, scriptHash, criteriaCount), token);
+            script, scriptHash, criteriaCount, useSourceWorkingDirectory ? source.Path : null), token);
         await source.VerifyAsync(assignment, context, token);
         return result;
     }
