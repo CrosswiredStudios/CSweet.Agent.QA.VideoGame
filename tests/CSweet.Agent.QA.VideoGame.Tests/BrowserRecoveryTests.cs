@@ -13,6 +13,9 @@ namespace CSweet.Agent.QA.VideoGame.Tests;
 
 public sealed class BrowserRecoveryTests
 {
+    [LiveImageFact, Trait("Category","LiveModel")]
+    public Task Synthetic_missing_image_recovery_uses_the_configured_model() =>
+        RunRecoveryAsync(false, "local-image-live");
     private static readonly string[] ArchiveFeatures = [BrowserComputeReadiness.Feature,
         BrowserComputeReadiness.BuildArchiveFeature, BrowserComputeReadiness.EvidenceArchiveFeature];
     [Fact]
@@ -164,10 +167,23 @@ public sealed class BrowserRecoveryTests
 
     private sealed record ConsoleIncident(string Summary, bool Passed, string[] Findings, string ConsoleError, string[] Checks);
 
+    [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("local-image-recover")]
+    [InlineData("local-image-restart")]
+    [InlineData("local-image-interrupted")]
+    [InlineData("local-image-unrelated")]
+    [InlineData("local-image-persistent")]
+    [InlineData("local-image-undetected")]
+    [InlineData("local-image-no-receipt")]
+    public Task Neon_Breaker_QA_repairs_only_its_own_missing_image_and_keeps_the_quality_gate(string scenario) =>
+        RunRecoveryAsync(false, scenario);
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
         var states = new Dictionary<string, AgentOperatingStateResponse>();
+        using var interruption = new CancellationTokenSource();
+        Guid? reservedImage = null;
         var workspaceId = Guid.NewGuid(); var itemId = Guid.NewGuid(); var environmentId = Guid.NewGuid();
         var commit = new string('a', 40); var project = Guid.NewGuid(); var repositoryId = Guid.NewGuid();
         var wrongHistory = false;
@@ -179,7 +195,18 @@ public sealed class BrowserRecoveryTests
         var scenarioVerdict = scenario.StartsWith("scenario-", StringComparison.Ordinal);
         var local = scenario.StartsWith("local-", StringComparison.Ordinal);
         var consoleControl = scenario.StartsWith("local-console-", StringComparison.Ordinal);
-        var productError = scenario == "local-console-product-error";
+        var image = scenario.StartsWith("local-image-", StringComparison.Ordinal);
+        var productError = scenario is "local-console-product-error" or "local-image-unrelated" or "local-image-persistent" or "local-image-undetected" or "local-image-no-receipt";
+        var criterion = image ? "The detector accepts a clean page and rejects a real image request, identifying its URL." : "Boots in browser";
+        const string probeUrl = "http://127.0.0.1:4321/qa-card.png";
+        const string imageScript = """
+            await page.goto(origin);
+            const clean = await page.evaluate(() => window.assetCheck());
+            check('clean page', clean.passed, clean.detail, {criterion:0});
+            await page.evaluate(() => { const img = document.createElement('img'); img.src = '/qa-card.png'; document.body.appendChild(img); });
+            const result = await page.evaluate(() => window.assetCheck());
+            check('detector rejects image', !result.passed, result.detail, {criterion:0});
+            """;
         var recovering = false;
         var incident = consoleControl ? JsonSerializer.Deserialize<ConsoleIncident>(File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "prism-breakout-11-qa-console.json")), json) : null;
@@ -213,7 +240,7 @@ public sealed class BrowserRecoveryTests
         }, json);
         var members = new[] { new ArtifactPackageMemberDigest(Guid.NewGuid(), Guid.NewGuid(), "brief", digest) };
         var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
-            new(["Validate"], ["Boots in browser"], local ? null : [LocalQaBrowser.ExternalComputeConstraint])
+            new(["Validate"], [criterion], local ? null : [LocalQaBrowser.ExternalComputeConstraint])
             {
                 Verifications = scenarioVerdict || localScenario ? [new(WorkItemVerificationKinds.BrowserSmoke),
                     new(WorkItemVerificationKinds.BrowserInteraction) { CriterionIndexes = [0] }] :
@@ -225,7 +252,7 @@ public sealed class BrowserRecoveryTests
             AssignmentRequirements = new("game-quality-assurance", [], [], ["work.execution.run"]),
             AssignmentSelection = new(installation, 1, digest, [], digest, DateTimeOffset.UtcNow)
         };
-        var delivery = new WorkItemDeliverySpecification(repositoryId, ["Build"], ["Boots in browser"])
+        var delivery = new WorkItemDeliverySpecification(repositoryId, ["Build"], [criterion])
             { DeliveryKind = "Code", BaseBranch = "story", DeliveryPlanId = Guid.NewGuid() };
         var preparationReady = !scenario.StartsWith("unready-", StringComparison.Ordinal);
         var environment = new ComputeEnvironment(environmentId, 1, 1, "running", "ready", "ephemeral",
@@ -257,7 +284,14 @@ public sealed class BrowserRecoveryTests
                 var response = new AgentOperatingStateResponse(Guid.NewGuid(), write.StateKey, write.SchemaId, write.SchemaVersion, write.Status,
                     write.SourceRevisions, write.ConditionCodes, write.DecisionFingerprint, write.OpenCommitmentCorrelations, write.AttentionReviewId,
                     write.Payload, (states.GetValueOrDefault(write.StateKey)?.Revision ?? 0) + 1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
-                states[write.StateKey] = response; return Task.FromResult(response);
+                states[write.StateKey] = response;
+                if (scenario == "local-image-interrupted" && reservedImage is null && write.StateKey.StartsWith("qa-checks:") &&
+                    write.Payload.Deserialize<GameQaInteractionTesting.State>(json) is { Complete:false, LocalImageRequestId: {} id })
+                {
+                    reservedImage = id;
+                    interruption.Cancel();
+                }
+                return Task.FromResult(response);
             })
             .RegisterCapability<PrepareGitWorkspaceRequest, GitWorkspaceResult>(GitWorkspaceCapabilities.Prepare,
                 (_, _) => Task.FromResult(new GitWorkspaceResult(workspaceId, itemId, "/remote", repositoryId, "InternalGit", "Code", commit, "Ready", false)))
@@ -502,7 +536,7 @@ public sealed class BrowserRecoveryTests
                     return Task.FromResult(JsonSerializer.Deserialize<WorkItemComment>("{}")!);
                 }).RegisterCapability<CleanupGitWorkspaceRequest, GitWorkspaceCleanupResult>(GitWorkspaceCapabilities.Cleanup,
                     (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
-                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, _) =>
+                runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, cancellation) =>
                 {
                     var call = ++calls;
                     if (candidateBrowser && call == 1)
@@ -536,7 +570,7 @@ public sealed class BrowserRecoveryTests
                             if (call == 5) Assert.Contains(injected, request.GetProperty("messages").ToString());
                             return Tool("submit_qa_report", new { incident!.Passed, incident.Summary, incident.Findings,
                                 validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "48/48 scenario checks passed") },
-                                criteria = new[] { new GameQaCriterion("Boots in browser", true, "Independent Chromium smoke passed") } });
+                                criteria = new[] { new GameQaCriterion(criterion, true, "Independent Chromium smoke passed") } });
                         }
                         if (recovering && productError && call == 5)
                         {
@@ -544,8 +578,29 @@ public sealed class BrowserRecoveryTests
                             return Tool("submit_qa_report", new { passed = false, summary,
                                 findings = new[] { "Unexpected application error" },
                                 validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Unexpected application error") },
-                                criteria = new[] { new GameQaCriterion("Boots in browser", false, "Unexpected application error") } });
+                                criteria = new[] { new GameQaCriterion(criterion, false, "Unexpected application error") } });
                         }
+                    }
+                    if (image)
+                    {
+                        if (scenario == "local-image-interrupted" && recovering && call == 2)
+                            return Tool("repair_missing_test_image", new { });
+                        if (!recovering && call == 2) return Tool("save_browser_test_script", new { script = imageScript });
+                        if (!recovering && call == 3) return Tool("test_web_interactions", new {
+                            testScriptPath = "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(imageScript))) + ".cjs" });
+                        if ((recovering && call == 2 || !recovering && call == 4) &&
+                            (scenario != "local-image-restart" || recovering) && scenario != "local-image-unrelated")
+                        {
+                            Assert.Contains("retained QA test created an image", request.GetProperty("messages").ToString());
+                            if (scenario == "local-image-live") return LiveImageFactAttribute.DecideAsync(request, cancellation);
+                            return Tool("repair_missing_test_image", new { });
+                        }
+                        if (scenario == "local-image-unrelated" && call == 4)
+                            return Tool("repair_missing_test_image", new { }); // refused
+                        if (productError && call >= 5)
+                            return Tool("submit_qa_report", new { passed = false, summary, findings = new[] { "Browser evidence is unresolved" },
+                                validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Unresolved browser test") },
+                                criteria = new[] { new GameQaCriterion(criterion, false, "Unresolved browser test") } });
                     }
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
                     if (probeRepair)
@@ -572,7 +627,7 @@ public sealed class BrowserRecoveryTests
                             {
                                 passed = false, summary, findings = new[] { "Offscreen target remains unverified by the corrected measurement." },
                                 validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Offscreen target not confirmed") },
-                                criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
+                                criteria = new[] { new GameQaCriterion(criterion, true, "Observed visible canvas") }
                             });
                         }
                     }
@@ -586,7 +641,7 @@ public sealed class BrowserRecoveryTests
                             : summary,
                         findings = Array.Empty<string>(),
                         validations = new[] { new GitValidationResult("Chromium fixture", true, 0, "Observed visible canvas") },
-                        criteria = new[] { new GameQaCriterion("Boots in browser", true, "Observed visible canvas") }
+                        criteria = new[] { new GameQaCriterion(criterion, true, "Observed visible canvas") }
                     };
                     if (scenario == "local-report-finalization")
                     {
@@ -631,6 +686,25 @@ public sealed class BrowserRecoveryTests
                             controlled ? productError ? ["Unexpected application error"] : [] : [injected!], "", 0,
                             ConsoleErrorControl: controlled ? "csweet-qa-control-" + run.RequestId : null);
                     }
+                    if (image && run.Script is not null)
+                    {
+                        var fresh = run.Script.StartsWith("await provideTestImage('", StringComparison.Ordinal);
+                        string? path = fresh ? run.Script.Split('\'')[1] : null;
+                        if (fresh)
+                        {
+                            Assert.StartsWith("/__csweet_qa/", path);
+                            Assert.Equal(imageScript.Replace("img.src = '/qa-card.png'", $"img.src = '{path}'"),
+                                run.Script[(run.Script.IndexOf('\n')+1)..]);
+                        }
+                        var missed = fresh && scenario == "local-image-undetected";
+                        string[] errors = fresh && scenario != "local-image-persistent" ? [] :
+                            ["HTTP 404: " + probeUrl, "Failed to load resource: the server responded with a status of 404 (Not Found)"];
+                        if (scenario == "local-image-unrelated") errors = [..errors, "Uncaught error in game"];
+                        result = new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture",
+                            errors.Length == 0 && !missed,
+                            [new("clean page", true, "document and script only", 0), new("detector rejects image", !missed, "Detector saw " + (fresh ? path : probeUrl), 0)],
+                            errors, "", 0, TestImagePath: scenario == "local-image-no-receipt" ? null : path);
+                    }
                     using var buffer = new MemoryStream();
                     using (var archive = new ZipArchive(buffer, ZipArchiveMode.Create, leaveOpen: true))
                     {
@@ -653,12 +727,23 @@ public sealed class BrowserRecoveryTests
                     "awaiting-compute-preparation", "The previous QA version waited for an Office workspace.",
                     JsonSerializer.SerializeToElement(new { reason = "office_compute_capacity_unavailable" }), [], []);
                 var retry = dispatch with { PriorOutcomes = [waiting] };
-                if (consoleControl)
+                if (scenario == "local-image-interrupted")
+                {
+                    try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry, cancellationToken: interruption.Token); }
+                    catch (OperationCanceledException) when (interruption.IsCancellationRequested) { }
+                    Assert.NotNull(reservedImage);
+                    Assert.Equal(2, launches.Count);
+                    Assert.Empty(commentKeys);
+                    recovering = true; calls = 0;
+                    host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                    await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
+                }
+                if (consoleControl || scenario == "local-image-restart")
                 {
                     var first = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                     var blocked = first.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
                     Assert.Equal("blocked", blocked.OutcomeCode);
-                    Assert.Contains(injected, blocked.Summary);
+                    Assert.Contains(image ? probeUrl : injected, blocked.Summary);
                     recovering = true;
                     calls = 0;
                     dispatch = retry = dispatch with { AttemptId = Guid.NewGuid(), PriorOutcomes = [blocked] };
@@ -701,8 +786,14 @@ public sealed class BrowserRecoveryTests
                 Assert.Equal(retry.AttemptId, verdict.AttemptId);
                 Assert.Contains(verdict.Evidence, item => item.Kind == "qa-runtime-browser" && item.Value.Contains(launches[0].BuildHash));
                 Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
-                var expectedLaunches = consoleControl ? 3 : probeRepair ? 4 : localScenario ? 2 : 1;
+                var expectedLaunches = image ? scenario == "local-image-unrelated" ? 2 : 3 : consoleControl ? 3 : probeRepair ? 4 : localScenario ? 2 : 1;
+                if (image)
+                {
+                    Assert.All(launches, launch => Assert.Equal(launches[0].BuildHash, launch.BuildHash));
+                    Assert.Contains(states.Values, row => row.Payload.ToString().Contains("HTTP 404:", StringComparison.Ordinal));
+                }
                 Assert.Equal(expectedLaunches, launches.Count);
+                if (reservedImage is not null) Assert.Equal(reservedImage.Value, launches.Last().RequestId);
                 if (probeRepair) Assert.All(launches, launch => Assert.Equal(launches[0].BuildHash, launch.BuildHash));
                 if (localScenario)
                 {
@@ -718,6 +809,7 @@ public sealed class BrowserRecoveryTests
                 Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
                 if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
+                else if (image) Assert.Equal(recovering ? 3 : 5, calls);
                 else if (consoleControl) Assert.Equal(productError ? 5 : 4, calls);
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : 10, calls);
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
@@ -905,7 +997,7 @@ public sealed class BrowserRecoveryTests
                                 passed, summary = blocker is null ? "The trace varies while the same threshold passes." : "Observed the scenario blocker.",
                                 findings = passed ? Array.Empty<string>() : new[] { blocker! },
                                 validations = new[] { new GitValidationResult("browser fixture run", !failedScenario || passed, failedScenario && !passed ? 1 : 0, "Observed fixture run") },
-                                criteria = new[] { new GameQaCriterion("Boots in browser", !failedScenario || passed, "Recorded browser observation") }
+                                criteria = new[] { new GameQaCriterion(criterion, !failedScenario || passed, "Recorded browser observation") }
                             }
                         } }
                     }, json));

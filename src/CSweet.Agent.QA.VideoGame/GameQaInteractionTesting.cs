@@ -17,12 +17,16 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 {
     private readonly GameQaBehavioralPolicy policy = policy ?? GameQaBehavioralPolicy.Unbounded;
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
-    private const string RunnerVersion = "7";
+    private const string RunnerVersion = "8";
+    private bool CanSupplyImage => browser.CompletedBuild?.Report?.Passed == true && GameQaImageFixture.MissingImage(state) is not null;
     internal const string ProbeGuidance =
         "Assert a reaction only after input or an observed event reaches its prerequisite. " +
         "If the probe never reaches that prerequisite, record what happened as check(name, false, evidence, { criterion: index, kind: 'inconclusive' }). " +
         "An inconclusive probe does not establish a pass and leaves prior evidence for that criterion intact. " +
-        "A reaction that fails after its prerequisite is observed remains a failed assertion.";
+        "A reaction that fails after its prerequisite is observed remains a failed assertion. " +
+        "For an image negative control, await provideTestImage() in your browser script to get a valid local image URL. Measure the clean page first and assert how the candidate handles the image. " +
+        "For a required product image, verify the actual approved asset or report the missing input. A test fixture cannot satisfy a product asset requirement. " +
+        "Use repair_missing_test_image only when evidence identifies your own missing test image.";
     private readonly string key = StateKey(assignment, journal.Identity) + (browser.UsesSeparateCompute ? "" : ":local");
     internal static string StateKey(WorkExecutionAssignment assignment, string identity) =>
         "qa-checks:" + (assignment.Scope is "Release" or "Epic" or "Story"
@@ -45,7 +49,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                     .Select(c => c.Name + ": " + Excerpt(c.Evidence, 160)))
                 .Concat((state?.Repair?.Checks ?? []).Select(c => "Pending recheck: " + c.Name));
             return "The exact web build failed browser checks. " + string.Join("; ", failures.Take(12)) + ". " +
-                (CanRepair || CanRepeatConsoleControl ? RepairGuidance : "Report the unresolved evidence in a nonpassing QA report.");
+                (CanSupplyImage ? GameQaImageFixture.Guidance : CanRepair || CanRepeatConsoleControl ? RepairGuidance : "Report the unresolved evidence in a nonpassing QA report.");
         }
     }
     private bool CanRepair => state is { Complete: true } last && last.Run <= policy.MaximumRuns &&
@@ -68,10 +72,15 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal int MaximumRuns => policy.MaximumRuns;
     /// <summary>Acceptance criteria (zero-based) whose most recent assertion in this stage was satisfied.</summary>
     internal IReadOnlySet<int> SatisfiedCriteria => (state?.CriterionResults ?? []).Where(x => x.Satisfied).Select(x => x.Index).ToHashSet();
-    internal bool HasScript(string script) => state?.ScriptSha256 == Hash(Encoding.UTF8.GetBytes(script));
+    internal bool HasScript(string script)
+    {
+        var digest = Hash(Encoding.UTF8.GetBytes(script));
+        return state?.ScriptSha256 == digest || state?.ImageOriginalScriptSha256 == digest;
+    }
     /// <summary>The shared browser scenario script (CSweet.Agent.SDK); QA runs it unchanged as its standard first run.</summary>
     internal static string ScenarioScript => BrowserScenarios.PlaywrightScript;
-    internal string Evidence => state is null ? "" :
+    internal string Evidence => state is null ? "" : state is {Complete:false, LocalImageRequestId:not null}
+        ? "An image remeasurement is reserved. Rebuild the exact original output if needed and call repair_missing_test_image to finish it." :
         (state.HarnessError is {} harness ? "Your latest behavioral run produced no result. This is a test-harness problem, not a product defect: " + harness :
          state.Report is {} report ?
             "Observed independent Chromium behavior checks (not other browsers/devices):\n" + JsonSerializer.Serialize(report,Json) +
@@ -84,7 +93,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         (state.Repair is { } repair ? "\nOutstanding test repair: " + repair.Reason +
             ". Repeat these failed assertions: " + string.Join(", ", repair.Checks.Select(c => c.Name)) : "") +
         (state.Complete ? $"\nBehavioral runs used in this stage: {state.Run}; ordinary budget: {policy.MaximumRuns}. " +
-            (CanRepair ? RepairGuidance : "") : "");
+            (CanSupplyImage ? GameQaImageFixture.Guidance : CanRepair ? RepairGuidance : "") : "");
 
     internal void ValidateScenarioEvidence(GameQaOutcome report)
     {
@@ -99,6 +108,11 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         if (!browser.UsesSeparateCompute)
         {
             ValidateBinding();
+            if (!state.Complete && state.ImageFixturePath is not null && state.LocalImageRequestId is not null)
+            {
+                if (browser.LocalBuildPresent) await CompleteLocalAsync(state, state.LocalImageRequestId.Value, token);
+                return; // A fresh VM can rebuild the original artifact before resuming the reserved measurement.
+            }
             if (!state.Complete) throw GameQaDefects.Agent("Retained local Chromium evidence is incomplete.");
             return;
         }
@@ -135,12 +149,35 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         }
         await AdvanceAsync(token);
     }
-    internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(async (string testScriptPath,CancellationToken token, string? repairReason = null) => {
+    internal AIFunction ImageTool(Action? onPending=null) => AIFunctionFactory.Create(
+        (CancellationToken token) => RunToolAsync(token, null, null, true, onPending),
+        "repair_missing_test_image", "Rerun the retained QA-authored missing-image control once on the same build with a runner-supplied PNG. Keep every original assertion. Only available for a verified QA fixture failure.");
+    internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(
+        (CancellationToken token, string testScriptPath, string? repairReason=null) => RunToolAsync(token, testScriptPath, repairReason, false, onPending),
+        "test_web_interactions", ToolDescription + ProbeGuidance);
+    private async Task<object> RunToolAsync(CancellationToken token, string? testScriptPath, string? repairReason, bool repairMissingImage, Action? onPending) {
         var build = browser.CompletedBuild ?? throw new InvalidOperationException("First complete test_web_build for this source's production output.");
         await source.VerifyAsync(assignment,context,token);
-        var script = await ReadScriptAsync(source.Path,testScriptPath,token);
+        string script;
+        string? fixturePath = state?.ImageFixturePath;
+        if (repairMissingImage)
+        {
+            if (state == null) throw new InvalidOperationException("No retained image probe to repair.");
+            ValidateBinding();
+            if (fixturePath != null) script = state.Script; // duplicate or reconnect, same run
+            else if (CanSupplyImage && GameQaImageFixture.MissingImage(state) is { } literal)
+            {
+                fixturePath = "/__csweet_qa/" + Guid.NewGuid().ToString("N") + literal.Value;
+                script = $"await provideTestImage('{fixturePath}');\n" +
+                    state.Script.Remove(literal.Index, literal.Length).Insert(literal.Index, fixturePath);
+                if (Encoding.UTF8.GetByteCount(script)>12000) throw new InvalidOperationException("Repaired test exceeds the script size limit.");
+            }
+            else throw new InvalidOperationException("No isolated QA-authored missing image was verified. Preserve the failure and submit a nonpassing report.");
+            testScriptPath = "retained image probe with runner-supplied fixture";
+        }
+        else script = await ReadScriptAsync(source.Path,testScriptPath ?? throw new ArgumentException("Supply the saved testScriptPath."),token);
         var hash = Hash(Encoding.UTF8.GetBytes(script));
-        if (!browser.UsesSeparateCompute)
+        if (!browser.UsesSeparateCompute && !repairMissingImage)
         {
             var draft = await journal.ReadScriptDraftsAsync(token);
             if (!draft.Any(entry => entry.Kind == "browser-test-script" &&
@@ -151,17 +188,22 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             if(state is {Complete:false})throw new InvalidOperationException("Resume the existing behavioral test before starting another.");
             if (state is not null) ValidateBinding();
             var repair = state?.Repair;
+            if (!repairMissingImage && ((state?.Report is { Errors.Count: > 0 } && !CanRepeatConsoleControl) ||
+                (state?.ImageFixturePath is not null && state.Repair is not null)))
+                return new { pending=false, budgetSpent=true, evidence=Evidence, instruction=FailureFeedback };
             var repeatConsoleControl = CanRepeatConsoleControl && !string.IsNullOrWhiteSpace(repairReason) && script.Contains("emitControlConsoleError", StringComparison.Ordinal);
             var correcting = (CanRepair || repeatConsoleControl) && !string.IsNullOrWhiteSpace(repairReason) && script != ScenarioScript;
             if (CanRepeatConsoleControl && !repeatConsoleControl)
                 return new { pending = false, budgetSpent = false, evidence = Evidence, instruction =
                     "Repeat the original assertion names and criteria with emitControlConsoleError() and repairReason, or submit a nonpassing report." };
-            if((state?.Run??0)>=policy.MaximumRuns && !correcting)
+            if((state?.Run??0)>=policy.MaximumRuns && !correcting && !repairMissingImage)
                 return new {pending=false,budgetSpent=true,evidence=Evidence,instruction=
                     (CanRepair ? RepairGuidance + " Otherwise " : $"The behavioral run budget for this stage ({policy.MaximumRuns}) is spent. ") +
                     "Call submit_qa_report now from the evidence you have: pass the criteria your evidence supports, report observed defects as findings, "+
                     "and mark a criterion unverifiable (with missingEvidence) only if its evidence truly cannot be observed here."};
-            if (repeatConsoleControl)
+            if (repairMissingImage)
+                repair = new("Supply the missing QA image and repeat the unchanged assertions.", state!.Report!.Checks.ToArray());
+            else if (repeatConsoleControl)
             {
                 var required = (repair?.Checks ?? []).Concat(state!.Report!.Checks.Where(IsAssertion))
                     .DistinctBy(c => (c.Name, c.Criterion)).ToArray();
@@ -176,19 +218,19 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             }
             var next = new State(journal.Identity, source.Commit, build.BuildSha256, build.EnvironmentId ?? Guid.Empty, hash, script,
                 Run: checked((state?.Run ?? 0) + 1), Cursor: state?.Cursor ?? 0, RunnerVersion: RunnerVersion,
-                CriterionResults: state?.CriterionResults, ScenarioAssessment: state?.ScenarioAssessment, Repair: repair);
+                CriterionResults: state?.CriterionResults, ScenarioAssessment: state?.ScenarioAssessment, Repair: repair,
+                ImageFixturePath: repairMissingImage ? fixturePath : null, ImageRepairSpent: repairMissingImage || state?.ImageRepairSpent == true,
+                ImageOriginalScriptSha256: repairMissingImage ? state!.ScriptSha256 : state?.ImageOriginalScriptSha256,
+                LocalImageRequestId: repairMissingImage && !browser.UsesSeparateCompute ? Guid.NewGuid() : null);
             if (!browser.UsesSeparateCompute)
             {
-                var requestId = Guid.NewGuid();
-                var local = await browser.RunLocalInteractionAsync(requestId, script, hash, policy.CriterionCount, token);
-                using var zip = new ZipArchive(new MemoryStream(local.Evidence, writable: false), ZipArchiveMode.Read);
-                var report = await LocalQaBrowser.ReadReportAsync<Report>(zip, token);
-                report = report with { EvidenceSha256 = local.Hash, EvidenceBytes = local.Evidence.Length };
-                ValidateReport(report, next, requestId);
-                await journal.RecordAsync("browser-check-artifact", "evidence.zip (assigned QA VM; authored test, screenshot, trace and result)",
-                    new { report.EvidenceSha256, report.EvidenceBytes, archiveBase64 = Convert.ToBase64String(local.Evidence) }, token);
-                state = await CompleteReportAsync(next, report, zip, token);
-                await SaveAsync(token);
+                if (next.LocalImageRequestId.HasValue)
+                {
+                    state = next;
+                    await SaveAsync(token); // Claim the nonce and immutable script before launching Chromium.
+                    next = state!;
+                }
+                await CompleteLocalAsync(next, next.LocalImageRequestId ?? Guid.NewGuid(), token);
                 return new { pending = false, budgetSpent = false, evidence = Evidence, instruction = CompletedInstruction() };
             }
             state = next;
@@ -197,10 +239,27 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         }
         ValidateBinding();
         if (browser.UsesSeparateCompute) await AdvanceAsync(token);
+        else if (state is {Complete:false, LocalImageRequestId: {} reserved}) await CompleteLocalAsync(state, reserved, token);
         if(Pending)onPending?.Invoke();
         return new {pending=Pending,budgetSpent=false,evidence=Evidence,instruction=Pending ?
             "Finish the turn without a verdict; compute events resume QA. Do not poll." : CompletedInstruction()};
-    },"test_web_interactions","Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. To test whether the candidate detects a console error, call await emitControlConsoleError() after installing the candidate detector. Assert its actual reaction. The runner records its unique injected event separately. Direct console.error calls and unexpected browser errors fail the run. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. " + ProbeGuidance);
+    }
+    private async Task CompleteLocalAsync(State next, Guid requestId, CancellationToken token)
+    {
+        token.ThrowIfCancellationRequested();
+        await source.VerifyAsync(assignment, context, token);
+        var local = await browser.RunLocalInteractionAsync(requestId, next.Script, next.ScriptSha256, policy.CriterionCount, token, next.ImageFixturePath is not null);
+        using var zip = new ZipArchive(new MemoryStream(local.Evidence, writable: false), ZipArchiveMode.Read);
+        var report = await LocalQaBrowser.ReadReportAsync<Report>(zip, token);
+        report = report with { EvidenceSha256 = local.Hash, EvidenceBytes = local.Evidence.Length };
+        ValidateReport(report, next, requestId);
+        await journal.RecordAsync("browser-check-artifact", "evidence.zip (assigned QA VM; authored test, screenshot, trace and result)",
+            new { report.EvidenceSha256, report.EvidenceBytes, archiveBase64 = Convert.ToBase64String(local.Evidence) }, token);
+        state = await CompleteReportAsync(next, report, zip, token);
+        await SaveAsync(token);
+    }
+
+    private const string ToolDescription = "Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. To test whether the candidate detects a console error, call await emitControlConsoleError() after installing the candidate detector. Assert its actual reaction. The runner records its unique injected event separately. Direct console.error calls and unexpected browser errors fail the run. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. ";
 
     /// <summary>
     /// run_scenario_contract: saves the shared scenario script as an ordinary source-bound draft (so continuation restores
@@ -246,7 +305,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             ? "Your test did not run to completion. Fix the script only if a criterion still needs this evidence; otherwise decide from the evidence you have. "
             : "Assess each actual assertion against its exact criterion. Static checks and mocks do not establish browser behavior. " +
               "A failed assertion is a product defect unless your own expectation or script was wrong: decide which, report defects as findings, and do not re-run the same question for a different answer. ") +
-        $"Behavioral runs used: {RunsUsed}; ordinary budget: {policy.MaximumRuns}. " + (CanRepair ? RepairGuidance : "");
+        $"Behavioral runs used: {RunsUsed}; ordinary budget: {policy.MaximumRuns}. " + (CanSupplyImage ? GameQaImageFixture.Guidance : CanRepair ? RepairGuidance : "");
 
     internal WorkExecutionOutcomeV1 WaitOutcome() => new(assignment.StageExecutionId,assignment.AttemptId,
         WorkExecutionDispositions.Completed,"awaiting-compute","Independent QA is executing or retaining its exact-build Chromium behavioral checks.",
@@ -391,6 +450,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         {
             var assertions = report.Checks.Where(IsAssertion).ToArray();
             var verified = report.Passed && report.ScriptError is null && report.Errors.Count == 0 &&
+                (run.ImageFixturePath is null || report.TestImagePath == run.ImageFixturePath) &&
                 (!outstanding.RequiresConsoleControl || report.ConsoleErrorControl is not null) &&
                 assertions.Any(c => c.Satisfied) && outstanding.Checks.All(original => assertions.Any(
                     c => c.Satisfied && c.Name == original.Name && c.Criterion == original.Criterion));
@@ -529,14 +589,15 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal sealed record State(string Identity,string Commit,string BuildSha256,Guid EnvironmentId,string ScriptSha256,string Script,
         int Run=1,int Cursor=0,int Step=0,Request? Request=null,Guid? OperationId=null,Report? Report=null,int EvidenceOffset=0,bool Complete=false,Receipt? Manifest=null,string? RunnerVersion=null,int EvidenceReadRecoveries=0,
         string? HarnessError=null,IReadOnlyList<CriterionResult>? CriterionResults=null,QaScenarioAssessment? ScenarioAssessment=null,
-        ProbeRepair? Repair=null);
+        ProbeRepair? Repair=null, string? ImageFixturePath=null, bool ImageRepairSpent=false, string? ImageOriginalScriptSha256=null, Guid? LocalImageRequestId=null);
     internal sealed record ProbeRepair(string Reason, IReadOnlyList<Check> Checks, bool RequiresConsoleControl = false);
     /// <summary>The most recent assertion about one acceptance criterion in this stage.</summary>
     internal sealed record CriterionResult(int Index,bool Satisfied,int Run);
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);
     internal sealed record Report(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         IReadOnlyList<Check> Checks,IReadOnlyList<string> Errors,string EvidenceSha256,int EvidenceBytes,
-        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null,string? CaptureWarning=null,string? ConsoleErrorControl=null);
+        string? ScriptError=null,IReadOnlyList<string>? OmittedEvidence=null,string? CaptureWarning=null,string? ConsoleErrorControl=null,
+        string? TestImagePath=null);
     internal sealed record Check(string Name,bool Satisfied,string Evidence,int? Criterion=null,string? Kind=null);
     internal sealed record Receipt(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         int CheckCount,int ErrorCount,string EvidenceSha256,int EvidenceBytes);

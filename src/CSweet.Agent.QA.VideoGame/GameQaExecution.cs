@@ -102,6 +102,7 @@ public sealed partial class SpecialistAgent
                 interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
                 GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)));
             qaOptions.ChatOptions!.Tools!.Add(workingNote.Tool());
+            qaOptions.ChatOptions.Tools.Add(interactions.ImageTool(reportBudget.PauseForCompute));
             qaOptions.ChatOptions.Tools.Add(interactions.ScenarioTool(scripts, reportBudget.PauseForCompute));
             var harness = client.AsHarnessAgent(await CalendarHarness.ConfigureAsync(context, qaOptions, token));
             var session = await harness.CreateSessionAsync(token);

@@ -29,6 +29,11 @@ jobs:
       - name: Verify bundled extension provenance
         shell: pwsh
         run: ./scripts/verify-extension.ps1
+      - name: Exercise QA controls in Chromium
+        run: |
+          npm install --prefix "$RUNNER_TEMP/qa-browser" --no-save --ignore-scripts playwright@1.62.1
+          "$RUNNER_TEMP/qa-browser/node_modules/.bin/playwright" install --with-deps chromium
+          NODE_PATH="$RUNNER_TEMP/qa-browser/node_modules" node --test tests/CSweet.Agent.QA.VideoGame.Tests/*.test.cjs
       - name: Test using pinned package dependencies
         shell: pwsh
         run: |

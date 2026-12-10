@@ -8,7 +8,7 @@ using CSweet.WorkManagement.Contracts;
 namespace CSweet.Agent.QA.VideoGame;
 
 internal sealed record LocalBrowserRun(byte[] Build, Guid RequestId, string Commit, string BuildHash,
-    IReadOnlyList<int> Widths, bool RequireWebGl, string? Script = null, string? ScriptHash = null, int CriteriaCount = 0);
+    IReadOnlyList<int> Widths, bool RequireWebGl, string? Script = null, string? ScriptHash = null, int CriteriaCount = 0, string? ProbeWorkingDirectory = null);
 
 internal sealed record LocalBrowserResult(byte[] Evidence)
 {
@@ -59,7 +59,7 @@ internal static class LocalQaBrowser
                 run.RequestId, sourceCommitSha = run.Commit, buildSha256 = run.BuildHash,
                 viewportWidths = run.Widths, run.RequireWebGl, scriptSha256 = run.ScriptHash, run.CriteriaCount
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
-            await RunAsync(temporary.FullName, runner, args, token);
+            await RunAsync(temporary.FullName, runner, args, run.ProbeWorkingDirectory, token);
             using var packed = new MemoryStream();
             using (var archive = new ZipArchive(packed, ZipArchiveMode.Create, leaveOpen: true))
             {
@@ -120,7 +120,7 @@ internal static class LocalQaBrowser
         }
     }
 
-    private static async Task RunAsync(string directory, string runner, string args, CancellationToken token)
+    private static async Task RunAsync(string directory, string runner, string args, string? probeWorkingDirectory, CancellationToken token)
     {
         using var process = new Process { StartInfo = new ProcessStartInfo(Node)
         {
@@ -130,6 +130,7 @@ internal static class LocalQaBrowser
         process.StartInfo.ArgumentList.Add(Path.Combine(directory, runner));
         process.StartInfo.ArgumentList.Add(args);
         process.StartInfo.Environment.Clear();
+        if (probeWorkingDirectory is not null) process.StartInfo.Environment["CSWEET_QA_PROBE_CWD"] = probeWorkingDirectory;
         process.StartInfo.Environment["PATH"] = "/usr/local/bin:/usr/bin:/bin";
         process.StartInfo.Environment["HOME"] = directory;
         process.StartInfo.Environment["TMPDIR"] = directory;
