@@ -33,6 +33,7 @@ internal static class GameQaReport
         internal bool Exhausted { get; private set; }
         internal GameQaOutcome? AcceptedReport { get; private set; }
         internal bool ComputePending { get; private set; }
+        internal void StopModelTurn() => stop.Cancel();
         internal void PauseForCompute()
         {
             ComputePending=true;
