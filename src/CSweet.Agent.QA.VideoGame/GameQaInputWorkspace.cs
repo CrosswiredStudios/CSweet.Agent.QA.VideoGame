@@ -13,6 +13,7 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
     private IReadOnlyDictionary<string, string> hashes = new Dictionary<string, string>();
     internal string Path { get; private set; } = "";
     internal string Commit { get; private set; } = "";
+    internal Action<PlatformCapabilityException>? OnInspectionConflict { get; set; }
     internal int SourceCount => hashes.Count;
     internal string SourceIdentity => Convert.ToHexStringLower(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
         Commit, Files=hashes.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>new {x.Key,x.Value}).ToArray() })));
@@ -53,7 +54,15 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
         await GameQaWorkspace.VerifySourceUnchangedAsync(Path, hashes, ct);
         if (code is not null)
         {
-            var inspection = await context.Platform.Git.InspectAsync(new(code.Workspace.WorkspaceId, assignment.AssignmentRevision), ct);
+            GitWorkspaceInspection inspection;
+            try { inspection = await context.Platform.Git.InspectAsync(new(code.Workspace.WorkspaceId, assignment.AssignmentRevision), ct); }
+            catch (PlatformCapabilityException error) when (error.Code == PlatformCapabilityErrorCode.Conflict)
+            {
+                // A tool invocation can absorb exceptions as model feedback. Preserve the platform
+                // diagnostic and stop this turn before it can be mistaken for invalid QA evidence.
+                OnInspectionConflict?.Invoke(error);
+                throw;
+            }
             if (inspection.HasTrackedChanges) throw new InvalidOperationException("QA changed tracked source; the tested revision must remain unchanged.");
         }
         else

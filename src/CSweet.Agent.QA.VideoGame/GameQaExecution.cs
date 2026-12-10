@@ -21,6 +21,8 @@ public sealed partial class SpecialistAgent
         // Only an authoritative finalized delivery activates repository validation for a standalone ticket.
         if (assignment.StageKey is not ("quality" or "specialist-execution"))
             return await base.ExecuteCapabilityCoreAsync(request, context, token);
+        PlatformCapabilityException? inspectionConflict = null;
+        using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
         try
         {
             if (ArtifactDeliveryReview.Supports(assignment))
@@ -47,6 +49,11 @@ public sealed partial class SpecialistAgent
             if (prior?.Payload.Outcome is not null)
                 return AgentWorkResult.Success(await GameQaComment.PublishAsync(assignment, prior.Payload, stateKey, context, token));
             await using var prepared = await GameQaInputWorkspace.PrepareAsync(assignment, delivery, context, token);
+            prepared.OnInspectionConflict = error =>
+            {
+                inspectionConflict = error;
+                reportBudget.StopModelTurn();
+            };
             var path = prepared.Path;
             var journal = new GameQaJournal(assignment, input, prepared.SourceIdentity, context.Platform);
             var browser = new GameQaBrowserTesting(assignment, prepared, journal, context,
@@ -79,7 +86,6 @@ public sealed partial class SpecialistAgent
             if (string.IsNullOrWhiteSpace(model)) throw new InvalidOperationException("Configure an approved QA model.");
             await using var shell = GameQaHarness.CreateShell(path, workerBrowser);
             var client = context.CreateChatClient(new AgentLlmSelection(provider, model));
-            using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
             var workingNote = new GameQaWorkingNote(journal, context.Platform);
             var reportTool = GameQaReport.CreateTool(path, prepared.Commit, input.Planning!.AcceptanceCriteria, reportBudget,
                 async (report, ct) => {
@@ -149,6 +155,7 @@ public sealed partial class SpecialistAgent
             if (approval is not null)
                 throw new InvalidOperationException("C-Sweet QA encountered an unsupported interactive tool approval. " +
                     "Observed commands are preserved in journal " + journal.Key + ". No approval or QA verdict was granted; escalate the harness configuration to management.");
+            if (inspectionConflict is not null) throw inspectionConflict;
             if (reportBudget.AcceptedReport is null)
             {
                 await GameQaFinalization.RunAsync(client, reportTool,
@@ -205,6 +212,10 @@ public sealed partial class SpecialistAgent
                 return AgentWorkResult.Success(result);
             }
         }
+        catch (Exception error) when (error is not OutOfMemoryException && inspectionConflict is not null && !token.IsCancellationRequested)
+        {
+            return InspectionBlocked(assignment, inspectionConflict);
+        }
         catch (OperationCanceledException) { throw; }
         catch (HttpRequestException transport)
         {
@@ -222,6 +233,14 @@ public sealed partial class SpecialistAgent
                 WorkExecutionDispositions.Blocked, "blocked", GameQaExecution.StatusSummary(reason),
                 JsonSerializer.SerializeToElement(new { qaProcessingError = reason }), [], GameQaDefects.Diagnostics(exception, reason)));
         }
+    }
+
+    private static AgentWorkResult InspectionBlocked(WorkExecutionAssignment assignment, PlatformCapabilityException error)
+    {
+        var reason = $"QA could not invoke {error.Capability} ({error.Code}): {error.Message}";
+        return AgentWorkResult.Success(new WorkExecutionOutcomeV1(assignment.StageExecutionId, assignment.AttemptId,
+            WorkExecutionDispositions.Blocked, "blocked", GameQaExecution.StatusSummary(reason),
+            JsonSerializer.SerializeToElement(new { qaProcessingError = reason }), [], GameQaDefects.Diagnostics(error, reason)));
     }
 }
 
