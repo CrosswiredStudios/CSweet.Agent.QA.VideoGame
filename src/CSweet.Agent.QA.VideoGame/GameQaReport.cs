@@ -9,7 +9,8 @@ internal static class GameQaReport
     private static readonly JsonSerializerOptions JsonOptions = new(JsonSerializerDefaults.Web);
 
     internal static AIFunction CreateTool(string workspace, string commit, IReadOnlyList<string> requiredCriteria, CorrectionBudget? budget = null,
-        Func<GameQaOutcome, CancellationToken, Task>? checkpoint = null, Action<GameQaOutcome>? validateEvidence = null) =>
+        Func<GameQaOutcome, CancellationToken, Task>? checkpoint = null, Action<GameQaOutcome>? validateEvidence = null,
+        VerificationRecorder? recorder = null) =>
         new ReportFunction(AIFunctionFactory.Create(
             async (string summary, bool passed, IReadOnlyList<GitValidationResult> validations,
                 IReadOnlyList<string> findings, IReadOnlyList<GameQaCriterion> criteria, CancellationToken cancellationToken) =>
@@ -24,7 +25,7 @@ internal static class GameQaReport
                 return new Submission(true, "saved", "QA report saved. Source-integrity checks and delivery gates still apply.");
             },
             "submit_qa_report",
-            "Save the final independent QA report for the assigned commit. The verified workspace supplies sourceCommitSha in code; do not supply or retype it. Supply summary, passed, validations, findings and criteria directly as named arguments. Every validation requires command, succeeded, exitCode and a nonblank diagnosticExcerpt containing that command's actual observed output. Summary/criterion prose cannot replace diagnosticExcerpt. Never invent missing output. Include ONLY the exact supplied acceptance criteria, once each, and actual command results. findings contains unresolved blockers only; passed=true REQUIRES findings=[]. Keep nonblocking observations and optional verification notes in summary. Never erase a real defect to pass: report passed=false instead. Set a required criterion's unverifiable=true (with satisfied=false) only when its evidence needs an unavailable environment; supply missingEvidence with the exact unavailable check/environment first, separately from passing evidence. Do not add extra criteria. This writes only the designated report, never source files."), commit, requiredCriteria, budget, validateEvidence);
+            "Save the final independent QA report for the assigned commit. The verified workspace supplies sourceCommitSha in code; do not supply or retype it. Supply summary, passed, validations, findings and criteria directly as named arguments. Every validation requires command, succeeded, exitCode and a nonblank diagnosticExcerpt containing that command's actual observed output. Summary/criterion prose cannot replace diagnosticExcerpt. Never invent missing output. Include ONLY the exact supplied acceptance criteria, once each, and actual command results. findings contains unresolved blockers only; passed=true REQUIRES findings=[]. Keep nonblocking observations and optional verification notes in summary. Never erase a real defect to pass: report passed=false instead. Set a required criterion's unverifiable=true (with satisfied=false) only when its evidence needs an unavailable environment; supply missingEvidence with the exact unavailable check/environment first, separately from passing evidence. Do not add extra criteria. This writes only the designated report, never source files."), commit, requiredCriteria, budget, validateEvidence, recorder);
 
     internal sealed class CorrectionBudget(CancellationToken token, bool stopAfterSavedReport = false) : IDisposable
     {
@@ -75,7 +76,7 @@ internal static class GameQaReport
     internal sealed record Submission(bool Saved, string Code, string Message, IReadOnlyList<string>? RequiredCriteria = null);
 
     private sealed class ReportFunction(AIFunction inner, string commit, IReadOnlyList<string> criteria, CorrectionBudget? budget,
-        Action<GameQaOutcome>? validateEvidence) : DelegatingAIFunction(inner)
+        Action<GameQaOutcome>? validateEvidence, VerificationRecorder? recorder) : DelegatingAIFunction(inner)
     {
         private readonly SemaphoreSlim gate = new(1,1);
         private bool saved;
@@ -91,6 +92,10 @@ internal static class GameQaReport
             try
             {
                 var normalized = NormalizeArguments(arguments, commit);
+                if (recorder?.Record is { } run && normalized["validations"] is JsonElement { ValueKind: JsonValueKind.Array } validations &&
+                    validations.GetArrayLength() == 0)
+                    normalized["validations"] = JsonSerializer.SerializeToElement(new[]
+                        { new GitValidationResult(run.Command, true, 0, GameQaJournal.ReportExcerpt(run.Stdout)) }, JsonOptions);
                 if (budget is not null) budget.LastDraft = JsonSerializer.SerializeToElement(normalized, JsonOptions);
                 var report = JsonSerializer.Deserialize<GameQaOutcome>(JsonSerializer.Serialize(normalized, JsonOptions), JsonOptions);
                 var issues = new List<string>();

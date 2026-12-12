@@ -15,6 +15,15 @@ public sealed class LiveImageFactAttribute : FactAttribute
 
     internal static async Task<JsonElement> DecideAsync(JsonElement request, CancellationToken token)
     {
+        var decision = await SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", token);
+        var call = Assert.Single(decision.GetProperty("contents").EnumerateArray());
+        Assert.Equal("repair_missing_test_image", call.GetProperty("name").GetString());
+        Assert.Empty(call.GetProperty("arguments").EnumerateObject());
+        return decision;
+    }
+
+    internal static async Task<JsonElement> SelectAsync(JsonElement request, string prefix, CancellationToken token)
+    {
         var messages = new List<object>();
         if (request.TryGetProperty("instructions", out var instructions) && instructions.ValueKind == JsonValueKind.String)
             messages.Add(new { role = "system", content = instructions.GetString() });
@@ -44,19 +53,21 @@ public sealed class LiveImageFactAttribute : FactAttribute
             function = new { name = t.GetProperty("name"), description = t.GetProperty("description"),
                 parameters = t.GetProperty("jsonSchema") } }).ToArray();
         using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
-        var url = Environment.GetEnvironmentVariable("CSWEET_QA_IMAGE_LIVE_URL")!.TrimEnd('/') + "/chat/completions";
-        var model = Environment.GetEnvironmentVariable("CSWEET_QA_IMAGE_LIVE_MODEL") ?? throw new InvalidOperationException("Live model ID required.");
+        var url = Environment.GetEnvironmentVariable(prefix + "_URL")!.TrimEnd('/') + "/chat/completions";
+        var model = Environment.GetEnvironmentVariable(prefix + "_MODEL") ?? throw new InvalidOperationException("Live model ID required.");
         using var response = await client.PostAsJsonAsync(url, new { model, messages, tools, tool_choice = "auto" }, token);
         response.EnsureSuccessStatusCode();
         var reply = await response.Content.ReadFromJsonAsync<JsonElement>(token);
-        var call = Assert.Single(reply.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls").EnumerateArray());
-        var function = call.GetProperty("function");
-        var name = function.GetProperty("name").GetString();
-        var arguments = JsonSerializer.Deserialize<JsonElement>(function.GetProperty("arguments").GetString()!);
-        Console.WriteLine($"Synthetic QA model selected {name} with {arguments}.");
-        Assert.Equal("repair_missing_test_image", name);
-        Assert.Empty(arguments.EnumerateObject());
-        return JsonSerializer.SerializeToElement(new { role = "assistant", contents = new[] { new {
-            kind = "function_call", callId = call.GetProperty("id"), name, arguments } } });
+        var selected = reply.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls").EnumerateArray();
+        var contents = selected.Select(call =>
+        {
+            var function = call.GetProperty("function");
+            var name = function.GetProperty("name").GetString();
+            var arguments = JsonSerializer.Deserialize<JsonElement>(function.GetProperty("arguments").GetString()!);
+            Console.WriteLine($"Synthetic QA model selected {name}.");
+            return new { kind = "function_call", callId = call.GetProperty("id"), name, arguments };
+        }).ToArray();
+        Assert.NotEmpty(contents);
+        return JsonSerializer.SerializeToElement(new { role = "assistant", contents });
     }
 }

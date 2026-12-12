@@ -95,8 +95,11 @@ public sealed class StandaloneQaTests
                 submits.Add(submit);
                 Assert.Equal(artifact!.LatestRevisionId, submit.RevisionId);
                 if (!lost && loseAt == "submit") { lost = true; throw new IOException("Submit reply lost"); }
+                artifact = artifact with { Status = "Submitted", SubmittedRevisionId = submit.RevisionId,
+                    Revisions = [artifact.Revisions.Single() with { Status = "Submitted", SubmittedAt = DateTimeOffset.UtcNow }] };
                 return Task.FromResult(artifact);
-            });
+            })
+            .RegisterCapability<JsonElement, ArtifactDocument>(PlatformCapabilities.ArtifactRead, (_, _) => Task.FromResult(artifact!));
         async Task<WorkExecutionOutcomeV1> Run(GameQaOutcome report) =>
             (await SpecialistAgent.SaveStandaloneQaReceiptAsync(assignment, input, report, "qa-state", runtime.CreateContext(), default)).Outcome!;
         await Assert.ThrowsAsync<IOException>(() => Run(Passed()));
