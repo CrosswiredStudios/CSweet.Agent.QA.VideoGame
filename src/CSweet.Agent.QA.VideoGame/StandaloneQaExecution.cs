@@ -53,10 +53,27 @@ public sealed partial class SpecialistAgent
             throw new InvalidOperationException("The persisted QA report does not match the independently tested evidence.");
         await context.Platform.Artifacts.SubmitAsync(new SubmitArtifactRevision(artifact.Id, revision.Id,
             $"qa-report-submit:{assignment.StageExecutionId:N}:{revision.Id:N}"), token);
+        var submitted = await context.Platform.Artifacts.GetAsync(artifact.Id, token);
+        var persisted = submitted.Revisions.SingleOrDefault(r => r.Id == revision.Id);
+        if (submitted.Id != artifact.Id || submitted.OriginWorkItemId != assignment.TaskItemId ||
+            submitted.SubmittedRevisionId != revision.Id && submitted.AcceptedRevisionId != revision.Id ||
+            persisted is null || persisted.Content != markdown || persisted.ContentSha256 != revision.ContentSha256 ||
+            persisted.SubmittedAt is null)
+            throw new InvalidOperationException("The submitted QA artifact does not match the exact tested record. No completion was reported.");
+        var publication = $"Submitted and read back QA revision {revision.Id:D} at {persisted.SubmittedAt:O} " +
+            $"for commit {outcome.SourceCommitSha}. Independent review is required.";
         return new(assignment.StageExecutionId, assignment.AttemptId, WorkExecutionDispositions.Completed, "completed",
-            $"Independent QA passed for {outcome.SourceCommitSha}; exact report submitted for Producer acceptance.",
+            publication,
             new WorkArtifactDelivery(artifact.Id, revision.Id, revision.ContentSha256).ToOutput(),
-            [evidence, new WorkExecutionEvidence("ArtifactRevision", artifact.Id.ToString("D"), revision.Id.ToString("D"), "application/json")], []);
+            [evidence, new WorkExecutionEvidence("ArtifactRevision", artifact.Id.ToString("D"), revision.Id.ToString("D"), "text/markdown"),
+                new WorkExecutionEvidence("verification-receipt", "Verified submission", JsonSerializer.Serialize(new
+                {
+                    artifactId = artifact.Id, revisionId = revision.Id, sha256 = revision.ContentSha256,
+                    commit = outcome.SourceCommitSha, submittedAt = persisted.SubmittedAt,
+                    runSha256 = outcome.Verification?.Sha256, observedAt = outcome.Verification?.ObservedAt,
+                    runStart = outcome.Verification is null ? -1 : markdown.IndexOf(outcome.Verification.Stdout, StringComparison.Ordinal),
+                    runLength = outcome.Verification?.Stdout.Length ?? 0
+                }), "application/json")], []);
     }
 }
 
@@ -89,12 +106,31 @@ internal static partial class GameQaExecution
             throw new InvalidOperationException("An unverifiable criterion cannot also be satisfied; report it as satisfied=false with the missing environment.");
     }
 
+    private static string RenderRecord(VerificationRecord? record)
+    {
+        if (record is null) return "";
+        if (record.Sha256 != VerificationRecord.Digest(record.Stdout))
+            throw new InvalidOperationException("The recorded verification output changed before submission.");
+        // Preserve the runner's complete output, even if the model quoted only part of it.
+        var fence = "```";
+        while (record.Stdout.Contains(fence) || record.Stderr.Contains(fence)) fence += "`";
+        return $"## Verification record\n\nCommand: {record.Command}\n\nObserved: {record.ObservedAt:O}\n\n" +
+            $"Exit code: 0\n\nStandard output SHA-256: {record.Sha256}\n\n{fence}\n{record.Stdout}\n{fence}\n\n" +
+            (record.Stderr.Length == 0 ? "" : $"Standard error\n\n{fence}\n{record.Stderr}\n{fence}\n\n");
+    }
+
     internal static string RenderReport(GameQaOutcome outcome) =>
         "# Independent QA execution report\n\n## Build Under Test\n\nExact tested commit: `" + outcome.SourceCommitSha + "`\n\n" +
+        RenderRecord(outcome.Verification) +
         "## Test Strategy\n\nIndependent execution against the assigned delivery criteria.\n\n" +
         "## Test Cases\n\n" + string.Join("\n\n", outcome.Criteria.Select(x => $"- {x.Criterion}\n  Result: {(x.Satisfied ? "passed" : x.Unverifiable ? "not verifiable in this environment" : "failed")}. Evidence: {x.Evidence}")) +
-        "\n\n## Executed Commands\n\n" + JsonSerializer.Serialize(outcome.Validations, new JsonSerializerOptions { WriteIndented = true }) +
+        "\n\n## Executed Commands\n\n" + JsonSerializer.Serialize(
+            (outcome.Verification is { } run
+                ? outcome.Validations.Where(v => v.Command != run.Command).Prepend(
+                    new GitValidationResult(run.Command, true, 0, "Complete output in Verification record above."))
+                : outcome.Validations), new JsonSerializerOptions { WriteIndented = true }) +
         "\n\n## Compatibility and Accessibility\n\nSee the criterion-specific observed evidence above; untested environments are not implied to pass.\n\n" +
         "## Defects\n\n" + (outcome.Findings.Count == 0 ? "No unresolved findings were reported by this execution." : string.Join("\n", outcome.Findings)) +
-        "\n\n## Exit Criteria\n\n" + outcome.Summary + "\n\nProducer acceptance remains required.\n";
+        "\n\n## Exit Criteria\n\nPre-submission assessment. The platform supplies publication status separately.\n\n" +
+        outcome.Summary + "\n\nProducer acceptance remains required.\n";
 }
