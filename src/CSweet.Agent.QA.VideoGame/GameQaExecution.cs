@@ -198,7 +198,7 @@ public sealed partial class SpecialistAgent
                 BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
                 GameQaExecution.ValidateCriterionCoverage(report, input.Planning!.AcceptanceCriteria);
                 await prepared.VerifyAsync(assignment, context, token);
-                var needsDecision = GameQaExecution.RequiresDecision(report);
+                var needsDecision = !browser.Failed && !interactions.Failed && GameQaExecution.RequiresDecision(report);
                 var latestItem = await context.Platform.Work.ReadItemAsync(new(assignment.BoardId, assignment.TaskItemId), token);
                 var latestDelivery = GameQaExecution.RequireCurrentSource(assignment, latestItem, context.InstallationId, standalone);
                 if (JsonSerializer.Serialize(delivery) != JsonSerializer.Serialize(latestDelivery) ||
@@ -213,7 +213,7 @@ public sealed partial class SpecialistAgent
                 }
                 else
                 {
-                    var reportOutput = JsonSerializer.SerializeToElement(GameQaExecution.DeliveryReport(report, delivery, prepared.Commit),
+                    var reportOutput = needsDecision ? default : JsonSerializer.SerializeToElement(GameQaExecution.DeliveryReport(report, delivery, prepared.Commit),
                         new JsonSerializerOptions(JsonSerializerDefaults.Web));
                     var comment = GameQaComment.FromReport(report, needsDecision);
                     var completedOutcome = needsDecision ? GameQaExecution.DecisionOutcome(assignment, report)
@@ -443,15 +443,14 @@ internal static partial class GameQaExecution
     internal const string DecisionRequiredDiagnostic = WorkExecutionDiagnostics.DecisionRequired;
 
     /// <summary>
-    /// True when the candidate was not passed only because some criteria cannot be evaluated here: every command
-    /// succeeded, no criterion is an ordinary unmet criterion, and at least one is unverifiable. Returning such a
+    /// True when the candidate was not passed only because some criteria cannot be evaluated here: a failed probe alone cannot establish a defect.
+    /// No criterion is an ordinary unmet criterion, and at least one is unverifiable. Returning such a
     /// report as "failed" would send a problem only the Producer or owner can resolve back to engineering.
     /// </summary>
     internal static bool RequiresDecision(GameQaOutcome outcome) =>
         !outcome.Passed &&
         // Findings are defects for engineering; any finding keeps the ordinary failed route.
         outcome.Findings.Count == 0 &&
-        outcome.Validations.All(x => x.Succeeded && x.ExitCode == 0) &&
         outcome.Criteria.Any(x => x.Unverifiable) &&
         outcome.Criteria.All(x => x.Satisfied || x.Unverifiable);
 
@@ -466,7 +465,7 @@ internal static partial class GameQaExecution
         foreach (var criterion in unverifiable.Take(3))
             text.Append($"- Missing verification: {Excerpt(DecisionGap(criterion), 550)} Required criterion: {Excerpt(criterion.Criterion, 200)}\n");
         if (unverifiable.Length > 3) text.Append($"{unverifiable.Length - 3} additional gaps are retained in the full QA report.\n");
-        text.Append("\nOptions: defer or amend these criteria as explicit follow-up work, or provide the missing environment or tooling. ")
+        text.Append("\nProject manager, route the missing environment or tooling to the authorized build or infrastructure owner. Keep required observations open. ")
             .Append("Then retry this QA stage; the candidate does not need to return to engineering for these gaps.");
         var summary = text.ToString();
         // Blocked summaries become the ticket block reason, which the platform bounds at 4096 characters.

@@ -179,6 +179,10 @@ public sealed class BrowserRecoveryTests
     public Task Neon_Breaker_QA_repairs_only_its_own_missing_image_and_keeps_the_quality_gate(string scenario) =>
         RunRecoveryAsync(false, scenario);
 
+    [Fact, Trait("Category", "AgentHarness")]
+    public Task BlockedPreviewProbePreservesCandidateForInfrastructureDecision() =>
+        RunRecoveryAsync(false, "local-environment-gap");
+
     private async Task RunRecoveryAsync(bool lostBeforeAcceptance,string scenario,string? export=null)
     {
         var json = new JsonSerializerOptions(JsonSerializerDefaults.Web);
@@ -656,6 +660,13 @@ public sealed class BrowserRecoveryTests
                             });
                         }
                     }
+                    if (scenario == "local-environment-gap")
+                        return Tool("submit_qa_report", new { passed = false, summary = "Preview probe blocked. No product defect.",
+                            findings = Array.Empty<string>(),
+                            validations = new[] {
+                                new GitValidationResult("Chromium fixture", true, 0, "Static site passed"),
+                                new GitValidationResult("Preview probe", false, 1, "ERR_BLOCKED_BY_CLIENT") },
+                            criteria = new[] { new GameQaCriterion(criterion, false, "Preview origin is unavailable to the isolated browser.", Unverifiable: true) } });
                     if (scenario == "local-report-finalization" &&
                         !(request.TryGetProperty("responseSchemaName", out var schema) && schema.GetString() == "qa_report"))
                         return Tool("read_qa_evidence", new { observationIndex = 0, page = 0 });
@@ -802,6 +813,16 @@ public sealed class BrowserRecoveryTests
                     Assert.Empty(verdict.Evidence);
                     Assert.Equal(0, calls);
                     Assert.Empty(launches);
+                    return;
+                }
+                if (scenario == "local-environment-gap")
+                {
+                    Assert.Equal(WorkExecutionDispositions.Blocked, verdict.Disposition);
+                    Assert.Equal("blocked", verdict.OutcomeCode);
+                    Assert.Contains(WorkExecutionDiagnostics.DecisionRequired, verdict.Diagnostics);
+                    Assert.Contains("Preview origin", verdict.Summary);
+                    Assert.Single(verdict.Evidence, e => e.Kind == "commit");
+                    Assert.Single(commentKeys);
                     return;
                 }
                 Assert.True(verdict.OutcomeCode == (repairFails || productError ? "failed" : "passed"), verdict.Summary);

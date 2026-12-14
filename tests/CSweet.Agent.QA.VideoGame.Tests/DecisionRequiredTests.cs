@@ -50,9 +50,9 @@ public sealed class DecisionRequiredTests
     }
 
     [Fact]
-    public void Defects_and_failed_commands_still_fail_back_to_engineering()
+    public void Only_product_failures_return_to_engineering()
     {
-        Assert.False(GameQaExecution.RequiresDecision(Report(commandPassed: false)));
+        Assert.True(GameQaExecution.RequiresDecision(Report(commandPassed: false)));
         // A defect reported only as a finding still goes back to engineering.
         Assert.False(GameQaExecution.RequiresDecision(Report() with { Findings = ["Ball tunnels through bricks at wave 10."] }));
         Assert.False(GameQaExecution.RequiresDecision(Report(true,
