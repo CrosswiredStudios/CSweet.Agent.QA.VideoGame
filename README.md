@@ -1,6 +1,6 @@
 # Video Game QA
 
-[5.10.9](releases/5.10.9.md) adds `run_verification_record` for standalone QA artifacts on an assigned repository snapshot. Run the committed verification command directly. The tool preserves one successful run for the current attempt. The agent verifies the submitted document against the recorded output before reporting completion. Independent review still determines whether the evidence satisfies the ticket.
+[5.11.0](releases/5.10.9.md) adds `run_verification_record` for standalone QA artifacts on an assigned repository snapshot. Run the committed verification command directly. The tool preserves one successful run for the current attempt. The agent verifies the submitted document against the recorded output before reporting completion. Independent review still determines whether the evidence satisfies the ticket.
 
 Owns test plans, build validation, reproducible defects, regression, compatibility, accessibility checks, and evidence.
 
@@ -323,3 +323,7 @@ Bundled extension text uses LF checkout bytes pinned in `.gitattributes`. After 
 extension edit, refresh the matching SHA-256 in `extensions/video-game/extension.json` and run
 `python3 scripts/verify-bundled-extension.py --self-test`. CI and release jobs verify exact bytes;
 line endings and unexpected source edits cannot bypass provenance checks.
+
+## Project pipelines (5.11.0)
+
+Use the assigned immutable QA site without a Git checkout or product rebuild for pipeline-backed web reviews. Preserve source verification for other assignments. Review `platform.pipeline.qa-artifact.v1` when updating the installation.

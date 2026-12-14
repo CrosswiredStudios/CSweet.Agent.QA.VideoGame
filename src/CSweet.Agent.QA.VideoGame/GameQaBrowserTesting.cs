@@ -57,6 +57,8 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(async (string buildDirectory, IReadOnlyList<int> viewportWidths,
         bool requireWebGl, CancellationToken token) =>
     {
+        if (assignment.QualityDeployment != null && buildDirectory != "site")
+            throw new InvalidOperationException("Use the reserved site directory.");
         // Check readiness before staging a build: missing compute is a wait, never a test result.
         if (!UsesSeparateCompute)
         {
@@ -76,7 +78,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         {
             ValidateWidths(viewportWidths);
             await source.VerifyAsync(assignment, context, token);
-            var bytes = await ArchiveAsync(source.Path, buildDirectory, token);
+            var bytes = source.DeploymentPackage.IsEmpty ? await ArchiveAsync(source.Path, buildDirectory, token) : source.DeploymentPackage.ToArray();
             await source.VerifyAsync(assignment, context, token);
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
             var input = await context.Platform.Compute.StageBuildAsync(source.Commit, bytes, token);
@@ -94,7 +96,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
                 instruction = Unavailable + " Finish this turn now without submit_qa_report or any verdict." };
         return new { pending = Pending, unavailable = false, evidence = (string?)Evidence, operationId = OperationId,
             instruction = Pending ? "Compute is running. Finish this turn; the platform resumes QA automatically. Do not poll or claim a browser pass." : "Assess the observed browser results against the exact acceptance criteria." };
-    }, "test_web_build", "Test the actual static web build from this assigned source with Playwright and Chromium in the assigned QA VM, unless approved planning explicitly requires separate compute. First build the project, then supply its workspace-relative output directory (for example dist), accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
+    }, "test_web_build", "Test the actual static web build from this assigned source with Playwright and Chromium in the assigned QA VM, unless approved planning explicitly requires separate compute. For an assigned deployment use site directly. Otherwise build the project and supply its workspace-relative output directory (for example dist), accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
 
     private async Task RunLocalAsync(string directory, IReadOnlyList<int> widths, bool requireWebGl, CancellationToken token)
     {
@@ -130,7 +132,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     private async Task<byte[]> ReadLocalBuildAsync(string directory, CancellationToken token)
     {
         await source.VerifyAsync(assignment, context, token);
-        var bytes = await ArchiveAsync(source.Path, directory, token);
+        var bytes = source.DeploymentPackage.IsEmpty ? await ArchiveAsync(source.Path, directory, token) : source.DeploymentPackage.ToArray();
         await source.VerifyAsync(assignment, context, token);
         return bytes;
     }

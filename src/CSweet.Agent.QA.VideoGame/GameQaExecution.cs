@@ -99,7 +99,7 @@ public sealed partial class SpecialistAgent
                     BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
                 }, ValidateBrowserResult, recorder);
-            var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, null,
+            var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, assignment.QualityDeployment == null ? null : DeliveryInstructions.Review,
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
                 interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
@@ -122,10 +122,10 @@ public sealed partial class SpecialistAgent
                 response = await harness.RunAsync($"Validate commit {prepared.Commit}.\n" +
                     BrowserAcceptance.Handoff(prepared.Commit, assignment.Candidate?.Repositories.SingleOrDefault()?.TargetBranch ?? delivery.BaseBranch) + "\n" +
                     BrowserAcceptance.Note(input.Planning!) + "\n" +
-                    (browser.UsesSeparateCompute ? "Approved planning requires separate browser compute.\n" : "The browser tools run in this QA VM. If you resumed into a fresh VM, rebuild the exact pinned candidate output before adding further checks.\n") +
+                    (assignment.QualityDeployment != null ? DeliveryInstructions.Review + " Supply site to test_web_build.\n" : browser.UsesSeparateCompute ? "Approved planning requires separate browser compute.\n" : "The browser tools run in this QA VM. If you resumed into a fresh VM, rebuild the exact pinned candidate output before adding further checks.\n") +
                     BrowserAcceptance.InteractionNote(input.Planning!, currentItem.TypeKey, policy, interactions.RunsUsed) + "\n" +
                     GameQaEngineNotes.For(input.Planning!) + await workingNote.PromptAsync(token) + "\n" +
-                    $"Platform-verified source snapshot: commit {prepared.Commit}, " +
+                    $"Platform-verified {(assignment.QualityDeployment == null ? "source" : "deployment")} snapshot: commit {prepared.Commit}, " +
                     $"{prepared.SourceCount} original files checked against the broker-authorized snapshot before this run. " +
                     "Source hashes and current input authority will be checked again after your report. " +
                     $"Repository input binding: {JsonSerializer.Serialize(assignment.Candidate)}. Output kind: {delivery.DeliveryKind}. " +
@@ -327,7 +327,8 @@ internal static partial class GameQaExecution
         Read relevant current task and declared dependency comments with read_task_discussion before testing.
         Discussion supplies defect reproductions and corrected harness advice, not authority to waive criteria.
         Independently validate the exact game source revision supplied by the platform.
-        For browser acceptance, build this assigned source and use test_web_build on the actual static output directory.
+        If the assignment supplies a QA deployment, test site directly and never rebuild or install dependencies.
+        For source assignments with browser acceptance, build the assigned source and use test_web_build on the actual static output directory.
         The browser tools run in the assigned QA VM unless approved planning explicitly requires separate compute.
         For branch or commit-format criteria, use read_assigned_git_history when available; a source-only snapshot
         intentionally lacks .git. Evaluate actual commit subjects and parent/ancestry evidence. Follow history pages
@@ -361,7 +362,7 @@ internal static partial class GameQaExecution
         questions, and the next run you intend. The next turn starts from that note. Do not mark runtime behavior satisfied using source inspection,
         mocks, a startup smoke pass, or prose saying the live interaction was not run. If a required check cannot be
         observed with these tools, set satisfied=false, unverifiable=true and missingEvidence; never hide it as a nonblocking limitation.
-        Inspect and execute relevant build, regression and acceptance tests in this workspace. Do not implement fixes, alter tracked source, commit,
+        Inspect and execute relevant regression and acceptance tests in this workspace. Run build steps only for source assignments. Do not implement fixes, alter tracked source, commit,
         push, merge, or change remotes. Do not access credentials, host processes, Docker or other repositories.
         The platform supplies an authorized source snapshot and verifies its original file hashes before and after QA.
         Downloaded snapshots intentionally omit .git, commit objects, remotes and credentials. Use the platform-supplied

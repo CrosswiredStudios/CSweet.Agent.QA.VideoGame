@@ -103,6 +103,7 @@ public sealed class BrowserRecoveryTests
         => RunRecoveryAsync(false, scenario);
 
     [Theory, Trait("Category", "AgentHarness")]
+    [InlineData("unready-pipeline")]
     [InlineData("unready-build-archive")]
     [InlineData("unready-evidence-archive")]
     public Task Qa_waits_for_each_archive_direction_then_retains_exact_browser_evidence(string scenario)
@@ -319,7 +320,7 @@ public sealed class BrowserRecoveryTests
                     { Features = !preparationReady ? scenario switch
                         {
                             "unready-feature" => [],
-                            "unready-build-archive" => [BrowserComputeReadiness.Feature, BrowserComputeReadiness.EvidenceArchiveFeature],
+                            "unready-build-archive" or "unready-pipeline" => [BrowserComputeReadiness.Feature, BrowserComputeReadiness.EvidenceArchiveFeature],
                             "unready-evidence-archive" => [BrowserComputeReadiness.Feature, BrowserComputeReadiness.BuildArchiveFeature],
                             _ => ArchiveFeatures
                         } : ArchiveFeatures } :
@@ -487,6 +488,30 @@ public sealed class BrowserRecoveryTests
             Item = JsonSerializer.SerializeToElement(new { id = itemId }, json),
             Input = JsonSerializer.SerializeToElement(input, json), PriorOutcomes = [], Evidence = [] };
         if (scenario == "upgraded-office-rejected-key" || scenarioVerdict) assignment = dispatch;
+        if (scenario == "unready-pipeline")
+        {
+            using var stream = new MemoryStream();
+            using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
+            using (var file = new StreamWriter(zip.CreateEntry("index.html").Open())) file.Write("<title>Reserved site</title>");
+            var bytes = stream.ToArray();
+            var qa = new QaDeployment(Guid.NewGuid(), dispatch.StageExecutionId, commit,
+                new(repositoryId, Guid.NewGuid(), commit, Convert.ToHexStringLower(SHA256.HashData(bytes)), 7, "/pinned"), bytes.Length);
+            var pages = 0;
+            runtime.RegisterCapability<ReadQaArtifact, QaArtifactPage>(ProjectPipelineCapabilities.QaArtifact, (r, _) =>
+            {
+                Assert.Equal(new ReadQaArtifact(qa.ReservationId, dispatch.AttemptId, 7, 0), r);
+                pages++;
+                return Task.FromResult(new QaArtifactPage(0, bytes));
+            });
+            var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+            var result = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, dispatch with { QualityDeployment = qa });
+            Assert.True(result.Succeeded, result.Error);
+            var outcome = result.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+            Assert.True(outcome.OutcomeCode == BrowserComputeReadiness.OutcomeCode, outcome.Summary);
+            Assert.Equal(1, pages);
+            Assert.Empty(submissions);
+            return;
+        }
         if (scenario is "unready-build-archive" or "unready-evidence-archive")
         {
             var host = new TestHost(new SpecialistAgent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());

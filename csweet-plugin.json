@@ -19,7 +19,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.10.9",
+  "version": "5.11.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -298,6 +298,7 @@
     }
   ],
   "requires": [
+    {"name": "platform.pipeline.qa-artifact.v1", "scope": "organization", "purpose": "Read the exact verified package reserved for this QA assignment.", "modelVisible": false},
     { "name": "compute.provision.v1", "scope": "organization", "purpose": "Request isolated project browser-test compute for the exact QA build.", "modelVisible": false },
     { "name": "compute.read.v1", "scope": "organization", "purpose": "Recover authorized browser-test compute and operation results.", "modelVisible": false },
     { "name": "compute.execute.v1", "scope": "organization", "purpose": "Transfer a pinned static build, execute the browser workload and retain screenshots and traces.", "modelVisible": false },

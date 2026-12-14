@@ -62,7 +62,8 @@ public sealed partial class SpecialistAgent
             var session = await harness.CreateSessionAsync(token); GameQaReport.Reset(workspace.Path);
             var handoff = "Validate ONLY the supplied acceptance criteria for this complete immutable candidate. " +
                 "Each reported validation command must contain exactly one repositories/<repositoryId N format> path. " +
-                "Inspect relevant source in small bounded reads. Save a focused plan, execute missing checks, then submit_qa_report immediately. " +
+                (assignment.QualityDeployment == null ? "Inspect relevant source in small bounded reads. " : DeliveryInstructions.Review + " Use site for browser checks. ") +
+                "Save a focused plan, execute missing checks, then submit_qa_report immediately. " +
                 "Do not re-audit unrelated full-game requirements. For browser tools choose repositoryId from Candidate and use paths relative to that repository. " +
                 "Browser callbacks resume the SAME source-bound evaluation: reuse retained results and scripts, do not restart completed checks. " +
                 "When browser compute is pending or unavailable, finish without a report; the platform resumes it. " +

@@ -9,6 +9,8 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
 {
     private DeliveryCandidateWorkspace? snapshot;
     private Guid? candidateRepositoryId;
+    internal ReadOnlyMemory<byte> DeploymentPackage { get; private set; }
+    private DeliveryCandidateWorkspace? deployment;
     private GameQaWorkspace? code;
     private IReadOnlyDictionary<string, string> hashes = new Dictionary<string, string>();
     internal string Path { get; private set; } = "";
@@ -23,7 +25,18 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
         var result = new GameQaInputWorkspace();
         try
         {
-            if (delivery.DeliveryKind == "Artifact")
+            if (assignment.QualityDeployment is { } qa)
+            {
+                if (qa.Deployment.RepositoryId != delivery.RepositoryId || qa.CandidateDigest != qa.Deployment.CommitSha)
+                    throw new InvalidOperationException("QA reservation targets a different repository or commit.");
+                result.snapshot = await DeliveryCandidateWorkspace.OpenDeploymentAsync(assignment, context, ct);
+                var site = await FromCandidateAsync(result.snapshot, delivery.RepositoryId, qa.Deployment.CommitSha, ct);
+                result.DeploymentPackage = result.snapshot.DeploymentPackage;
+                result.Path = site.Path;
+                result.Commit = site.Commit;
+                result.hashes = site.hashes;
+            }
+            else if (delivery.DeliveryKind == "Artifact")
             {
                 var repository = assignment.Candidate!.Repositories.Single();
                 result.snapshot = await DeliveryCandidateWorkspace.MaterializeAsync(assignment, context, ct);
@@ -52,6 +65,11 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
     internal async Task VerifyAsync(WorkExecutionAssignment assignment, AgentRuntimeContext context, CancellationToken ct)
     {
         await GameQaWorkspace.VerifySourceUnchangedAsync(Path, hashes, ct);
+        if (assignment.QualityDeployment is not null)
+        {
+            if ((snapshot ?? deployment) is { } materialized) await materialized.VerifySourceUnchangedAsync(ct);
+            return;
+        }
         if (code is not null)
         {
             GitWorkspaceInspection inspection;
@@ -100,7 +118,7 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
         Guid repositoryId, string commit, CancellationToken token)
     {
         var result = new GameQaInputWorkspace { Path = System.IO.Path.Combine(workspace.Path, "repositories", repositoryId.ToString("N")),
-            Commit = commit, candidateRepositoryId = repositoryId };
+            Commit = commit, candidateRepositoryId = repositoryId, deployment = workspace, DeploymentPackage = workspace.DeploymentPackage };
         var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
         foreach (var file in Directory.EnumerateFiles(result.Path, "*", SearchOption.AllDirectories))
         {
