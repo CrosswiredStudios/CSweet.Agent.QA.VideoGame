@@ -72,10 +72,14 @@ public sealed class VerificationDeliveryTests
         };
         using var stream = new MemoryStream();
         using (var zip = new ZipArchive(stream, ZipArchiveMode.Create, true))
-        using (var writer = new StreamWriter(zip.CreateEntry(OperatingSystem.IsWindows() ? "verify.ps1" : "verify.cjs").Open()))
-            writer.Write(OperatingSystem.IsWindows()
-                ? "1..7 | ForEach-Object { Write-Output \"event $_ -> check $_ pass\" }\nWrite-Output '7/7 passed'"
-                : "for(let i=1;i<=7;i++) console.log('event '+i+' -> check '+i+' pass');console.log('7/7 passed');");
+        {
+            using (var declaration = new StreamWriter(zip.CreateEntry(".csweet/pipeline.json").Open()))
+                declaration.Write("""{"version":1,"steps":[],"outputs":[{"id":"demo","kind":"static-site","path":"public"}]}""");
+            using (var writer = new StreamWriter(zip.CreateEntry(OperatingSystem.IsWindows() ? "verify.ps1" : "verify.cjs").Open()))
+                writer.Write(OperatingSystem.IsWindows()
+                    ? "1..7 | ForEach-Object { Write-Output \"event $_ -> check $_ pass\" }\nWrite-Output '7/7 passed'"
+                    : "for(let i=1;i<=7;i++) console.log('event '+i+' -> check '+i+' pass');console.log('7/7 passed');");
+        }
         var bytes = stream.ToArray();
         var states = new Dictionary<string, AgentOperatingStateResponse>();
         ArtifactDocument? artifact = null;

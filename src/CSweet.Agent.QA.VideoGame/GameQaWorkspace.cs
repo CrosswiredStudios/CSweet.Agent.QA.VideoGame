@@ -26,7 +26,9 @@ internal sealed record GameQaWorkspace(GitWorkspaceResult Workspace, IReadOnlyDi
         {
             var relative = entry.FullName;
             if (relative.EndsWith('/')) continue;
-            if (relative.Split('/').Any(x => x is "" or "." or ".." or ".git" or ".csweet") || relative.Contains('\\') || relative.Contains(':') ||
+            if (relative != ".csweet/pipeline.json" && relative.Split('/').Any(x => x is "" or "." or ".." ||
+                    x.Equals(".git", StringComparison.OrdinalIgnoreCase) || x.Equals(".csweet", StringComparison.OrdinalIgnoreCase)) ||
+                relative.Contains('\\') || relative.Contains(':') ||
                 hashes.Count >= 20000 || (expanded += entry.Length) > 268435456)
                 throw new InvalidOperationException("QA source snapshot contains an invalid path or exceeds content limits.");
             _ = ResolveSourcePath(workspace.Path, relative);
