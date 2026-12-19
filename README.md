@@ -1,6 +1,6 @@
 # Video Game QA
 
-[5.11.2](releases/5.11.2.md) accepts the repository pipeline declaration on a verified source snapshot while keeping runtime files out of QA.
+[5.12.0](releases/5.11.2.md) accepts the repository pipeline declaration on a verified source snapshot while keeping runtime files out of QA.
 
 [5.10.9](releases/5.10.9.md) adds `run_verification_record` for standalone QA artifacts on an assigned repository snapshot. Run the committed verification command directly. The tool preserves one successful run for the current attempt. The agent verifies the submitted document against the recorded output before reporting completion. Independent review still determines whether the evidence satisfies the ticket.
 
@@ -326,6 +326,10 @@ extension edit, refresh the matching SHA-256 in `extensions/video-game/extension
 `python3 scripts/verify-bundled-extension.py --self-test`. CI and release jobs verify exact bytes;
 line endings and unexpected source edits cannot bypass provenance checks.
 
-## Project pipelines (5.11.2)
+## Project pipelines (5.12.0)
 
 Use the assigned immutable QA site without a Git checkout or product rebuild for pipeline-backed web reviews. Preserve source verification for other assignments. Review `platform.pipeline.qa-artifact.v1` when updating the installation.
+
+## Independent review
+
+The `review-verification-v1` specialization advertises support through the existing `work.execution.run` callback. Measures a specific verification request on an authorized pre-integration publication. Returns evidence to the independent reviewer while preserving integrated QA. Uses the shared browser record inventory. It requires no additional grants.

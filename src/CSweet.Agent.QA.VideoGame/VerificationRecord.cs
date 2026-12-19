@@ -19,6 +19,9 @@ internal sealed record VerificationRecord(string Source, Guid Attempt, string Co
         run its committed entry point directly with run_verification_record instead of execute_workspace_command.
         Use a single verification command without shell wrappers, pipes or hand-written measurements. Only select
         output intended for this ticket's readers. Never include credentials, environment dumps or unrelated files.
+        For a single named verifier, read the ticket discussion and inspect the entry point for safety.
+        If the scope is clear, proceed directly to the recording tool. Skip optional planning tools that
+        would just repeat the supplied steps.
         The tool stores the complete successful run for this artifact. Do not copy its output into validations or
         assemble a record from other observations. Report the other independent checks normally.
         After submit_qa_report, code creates the versioned artifact, submits it, reads back the exact revision and

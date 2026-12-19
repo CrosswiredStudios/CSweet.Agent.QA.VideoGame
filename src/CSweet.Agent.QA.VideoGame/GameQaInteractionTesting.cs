@@ -279,26 +279,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
 
     /// <summary>Observation records with a generated scenario section, bounded and skipping dependency and output trees.</summary>
     internal static IReadOnlyList<(string Path, ScenarioCapture Capture)> ScenarioRecords(string sourceRoot)
-    {
-        var found = new List<(string, ScenarioCapture)>();
-        var skipped = new HashSet<string>(StringComparer.Ordinal) { ".git", "node_modules", "dist", "build", "test-results", ".csweet", "qa" };
-        var pending = new Stack<string>([sourceRoot]);
-        var visited = 0;
-        while (pending.Count > 0 && visited < 4000 && found.Count < 8)
-        {
-            var directory = pending.Pop();
-            foreach (var child in Directory.EnumerateDirectories(directory))
-                if (!skipped.Contains(Path.GetFileName(child)) && (File.GetAttributes(child) & FileAttributes.ReparsePoint) == 0) pending.Push(child);
-            foreach (var file in Directory.EnumerateFiles(directory, "*.md"))
-            {
-                if (++visited > 4000 || new FileInfo(file).Length > 1024 * 1024) continue;
-                var markdown = File.ReadAllText(file);
-                if (BrowserScenarios.ReadRecord(markdown) is { } capture)
-                    found.Add((Path.GetRelativePath(sourceRoot, file).Replace('\\', '/'), capture));
-            }
-        }
-        return found.OrderBy(x => x.Item1, StringComparer.Ordinal).ToArray();
-    }
+        => BrowserScenarios.ActiveRecords(sourceRoot);
 
     private string CompletedInstruction() =>
         (state?.HarnessError is not null || state?.Report?.ScriptError is not null

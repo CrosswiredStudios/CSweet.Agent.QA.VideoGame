@@ -8,6 +8,7 @@
       "game-quality-assurance"
     ],
     "specializationKeys": [
+      "review-verification-v1",
       "video-game-development",
       "test-planning",
       "build-validation",
@@ -19,7 +20,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.11.2",
+  "version": "5.12.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"

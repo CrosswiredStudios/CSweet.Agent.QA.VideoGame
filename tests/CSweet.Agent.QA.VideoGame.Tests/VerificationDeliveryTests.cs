@@ -146,7 +146,8 @@ public sealed class VerificationDeliveryTests
                     foreach (var tool in chosen.GetProperty("contents").EnumerateArray())
                     {
                         var name = tool.GetProperty("name").GetString();
-                        if (name is "read_task_discussion" or "file_access_ls" or "file_access_read" or "save_qa_test_plan") continue;
+                        // Planning is a legal intermediate action. The same call budget and exact runner assertion still apply.
+                        if (name is "todos_add" or "todos_complete" or "read_task_discussion" or "file_access_ls" or "file_access_read" or "save_qa_test_plan") continue;
                         if (name == "execute_workspace_command")
                         {
                             var inspection = tool.GetProperty("arguments").GetProperty("command").GetString();
