@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.12.1](releases/5.12.1.md) uses Agent SDK 5.66.0 to retry transient lease renewal failures within the confirmed lease.
+
 [5.12.0](releases/5.11.2.md) accepts the repository pipeline declaration on a verified source snapshot while keeping runtime files out of QA.
 
 [5.10.9](releases/5.10.9.md) adds `run_verification_record` for standalone QA artifacts on an assigned repository snapshot. Run the committed verification command directly. The tool preserves one successful run for the current attempt. The agent verifies the submitted document against the recorded output before reporting completion. Independent review still determines whether the evidence satisfies the ticket.
