@@ -1,6 +1,6 @@
 # Video Game QA
 
-[Version 5.12.1](releases/5.12.1.md) uses Agent SDK 5.66.0 to retry transient lease renewal failures within the confirmed lease.
+[Version 5.12.2](releases/5.12.2.md) · Document assignments now use the supplied description, constraints, evidence and acceptance criteria. A concise response can use the requested layout without filling unrelated sections. Invalid drafts are distinguished from missing inputs and approval decisions.
 
 [5.12.0](releases/5.11.2.md) accepts the repository pipeline declaration on a verified source snapshot while keeping runtime files out of QA.
 
@@ -23,7 +23,7 @@ candidate. The platform independently rechecks these gates before accepting QA.
 ## Contract
 
 - Package ID: `com.csweet.video-game-qa`
-- Version: `5.5.4`
+- Version: `5.12.2`
 
 Aggregate reporting uses `GameQaJournal.ReadReportEvidenceAsync` for bounded real command excerpts and `GameQaFinalization.Assessment` for retained public evaluation notes. `GameQaFinalization` sends a report-only structured-response request with no investigation tools or repeated raw evidence pages. Execution and reporting use the installation's configured model capacity, without smaller task token limits. Report handoffs and previous draft arguments are retained beyond the former 64k/16k character cutoffs. Large minified source stays in the journal, and failed checks are never erased by packet compaction.
 
@@ -57,7 +57,7 @@ Keep `csweet-plugin.json` at the repository root. Import a reviewed GitHub commi
 clone this repository as an immediate child of C-Sweet's configured local agent catalog. Review
 the exact manifest, grants, activation mode, and source before approving installation.
 
-Built with `CSweet.Agent.SDK` 3.65.0 and the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.68.0 and the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

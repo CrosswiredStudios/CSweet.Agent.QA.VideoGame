@@ -1,13 +1,13 @@
 <Project Sdk="Microsoft.NET.Sdk">
   <PropertyGroup>
     <OutputType>Exe</OutputType>
-    <Version>5.12.1</Version>
+    <Version>5.12.2</Version>
     <PackageReadmeFile>README.md</PackageReadmeFile>
   </PropertyGroup>
   <ItemGroup>
-    <PackageReference Include="CSweet.Agent.SDK" Version="5.66.0" />
+    <PackageReference Include="CSweet.Agent.SDK" Version="5.68.0" />
     <PackageReference Include="CSweet.Agent.SDK.VideoGame.Contracts" Version="2.0.0" />
-    <PackageReference Include="CSweet.WorkManagement.Contracts" Version="5.24.0" />
+    <PackageReference Include="CSweet.WorkManagement.Contracts" Version="5.26.0" />
   </ItemGroup>
   <ItemGroup>
     <PackageReference Include="Microsoft.Agents.AI.Harness" Version="1.28.0" />
