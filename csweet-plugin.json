@@ -20,7 +20,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.12.2",
+  "version": "5.13.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -454,6 +454,12 @@
       "modelVisible": false,
       "scope": "work-item",
       "purpose": "Download the authorized exact-revision source snapshot into the isolated QA runtime; never upload or publish source."
+    },
+    {
+      "name": "git.history.read.v1",
+      "scope": "work-item",
+      "modelVisible": false,
+      "purpose": "Trace lines and inspect changes in the assigned ticket's authorized Git ancestry."
     },
     {
       "name": "git.workspace.inspect.v2",

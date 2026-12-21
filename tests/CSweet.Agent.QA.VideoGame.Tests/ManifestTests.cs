@@ -29,6 +29,7 @@ public sealed class ManifestTests
         Assert.Contains(RuntimePermissions.PublicInternet, required);
         Assert.Contains(json.RootElement.GetProperty("webAccess").GetProperty("rules").EnumerateArray(),
             rule => rule.GetProperty("host").GetString() == "registry.npmjs.org");
+        Assert.Contains(GitWorkspaceCapabilities.History, required);
         Assert.Contains(GitWorkspaceCapabilities.Inspect, required);
         Assert.Contains(PlatformGitWorkspaceClient.SyncCapability, required);
         Assert.False(json.RootElement.GetProperty("requires").EnumerateArray().Single(x => x.GetProperty("name").GetString() == PlatformGitWorkspaceClient.SyncCapability).GetProperty("modelVisible").GetBoolean());
@@ -36,7 +37,7 @@ public sealed class ManifestTests
         Assert.DoesNotContain(GitWorkspaceCapabilities.Publish, required);
         Assert.DoesNotContain(GitMergeCapabilities.Authorize, required);
         Assert.Equal(agent.AgentId, manifest.Id);
-        Assert.Equal("5.12.2", agent.Version);
+        Assert.Equal("5.13.0", agent.Version);
         Assert.Equal(agent.Version, manifest.Version);
         Assert.Contains(agent.PrimaryCapability, manifest.Capabilities);
         Assert.Empty(VideoGameSpecialistConformance.ValidateManifest(

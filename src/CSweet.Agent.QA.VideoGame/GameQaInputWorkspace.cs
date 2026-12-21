@@ -60,6 +60,14 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
         }
         catch { await result.DisposeAsync(); throw; }
     }
+    internal void AttachGitHistory(WorkExecutionAssignment assignment, AgentRuntimeContext context, Microsoft.Extensions.AI.ChatOptions options)
+    {
+        if (code is not null)
+            context.Platform.Git.History(code.Workspace, assignment.AssignmentRevision).Attach(options);
+        else if (assignment.QualityDeployment is not null)
+            context.Platform.Git.History(new GitHistoryAssignment(assignment.TaskItemId, assignment.AssignmentRevision, Commit)).Attach(options);
+    }
+
     internal bool IsOriginalFile(string relative) => hashes.Keys.Any(path =>
         string.Equals(path.Replace('\\','/'),relative.Replace('\\','/'),StringComparison.OrdinalIgnoreCase));
     internal async Task VerifyAsync(WorkExecutionAssignment assignment, AgentRuntimeContext context, CancellationToken ct)

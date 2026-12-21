@@ -119,6 +119,7 @@ public sealed partial class SpecialistAgent
                 interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
                 GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)));
             qaOptions.ChatOptions!.Tools!.Add(workingNote.Tool());
+            prepared.AttachGitHistory(assignment, context, qaOptions.ChatOptions);
             qaOptions.ChatOptions.Tools.Add(interactions.ImageTool(reportBudget.PauseForCompute));
             qaOptions.ChatOptions.Tools.Add(interactions.ScenarioTool(scripts, reportBudget.PauseForCompute));
             if (recorder is not null)
