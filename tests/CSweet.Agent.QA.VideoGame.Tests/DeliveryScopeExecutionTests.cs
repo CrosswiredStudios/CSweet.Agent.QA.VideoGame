@@ -66,6 +66,9 @@ public sealed class DeliveryScopeExecutionTests
         public void Dispose(){} public object? GetService(Type type,object? key=null)=>null;
         public Task<ChatResponse> GetResponseAsync(IEnumerable<ChatMessage> messages,ChatOptions? options=null,CancellationToken cancellationToken=default)
         {
+            if (messages.First().Text.Contains("Audit the proposed QA pass"))
+                return Task.FromResult(new ChatResponse(new ChatMessage(ChatRole.Assistant,
+                    """{"assessments":[{"supported":true,"requiresJourney":false,"reason":"Observed check."}]}""")));
             if (options?.ResponseFormat is not null)
             {
                 Assert.Empty(options.Tools!);Finalized=true;

@@ -107,6 +107,9 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
         return pending with { Output = JsonSerializer.SerializeToElement(new WorkDeliveryComputePending(
             assignment.Candidate!.Digest, ids, pending.Output.GetProperty("retryAt").GetDateTimeOffset()), Json) };
     }
+    internal IReadOnlyDictionary<int,string> IndependentRuns => repositories
+        .SelectMany(r => r.Value.Interactions.IndependentRuns.Select(pair => (pair.Key, Evidence: $"{r.Key}: {pair.Value}")))
+        .GroupBy(p => p.Key).ToDictionary(g => g.Key, g => string.Join("\n", g.Select(p => p.Evidence)));
     internal void Validate(GameQaOutcome report)
     {
         if (Pending) throw new InvalidOperationException("Browser compute is pending; no aggregate QA verdict is accepted.");

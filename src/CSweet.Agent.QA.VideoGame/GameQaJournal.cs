@@ -56,7 +56,18 @@ internal sealed class GameQaJournal(WorkExecutionAssignment assignment, WorkExec
         var position=Array.IndexOf(index.Payload.Entries.ToArray(), key);
         return position<0?-1:index.Payload.Dropped+position;
     }
-    internal Task SaveReportAsync(GameQaOutcome report,CancellationToken token) => RecordAsync("validated-report","",report,token);
+    private const string AuditPolicy = "criterion-evidence-v1";
+    internal bool ResumedAudit { get; private set; }
+    internal async Task AuditPassAsync(IChatClient client, GameQaOutcome report, IReadOnlyDictionary<int,string> independentRuns, string browserEvidence, CancellationToken token)
+    {
+        if (!report.Passed || assignment.Verification is not null) return;
+        var gaps = await QualityEvidenceReview.GapsAsync(client, input.Planning!.AcceptanceCriteria, report,
+            new { input.Planning.Requirements, input.Planning.Constraints, Commands = await ReadReportEvidenceAsync(token), browserEvidence },
+            token, independentRuns);
+        if (gaps.Count > 0)
+            throw new InvalidOperationException("Collect the missing evidence or report the unresolved gap. " + string.Join(" ", gaps));
+    }
+    internal Task SaveReportAsync(GameQaOutcome report,CancellationToken token) => RecordAsync("validated-report",AuditPolicy,report,token);
     internal async Task<IReadOnlyList<Entry>> ReadScriptDraftsAsync(CancellationToken token)
     {
         var index=await ReadIndexAsync(token);var drafts=new List<Entry>();
@@ -84,6 +95,7 @@ internal sealed class GameQaJournal(WorkExecutionAssignment assignment, WorkExec
         var entry=await ReadEntryAsync(key,token);
         // Lost replies resume the same logical attempt. A manager-requested new attempt must reassess its current environment.
         if(entry.AttemptId!=assignment.AttemptId && !InterruptedReportPublication(entry.AttemptId))return null;
+        ResumedAudit = entry.Request == AuditPolicy;
         if(entry.Kind!="validated-report")throw new InvalidOperationException("The retained QA report has a different evidence kind.");
         return entry.Result.Deserialize<GameQaOutcome>(Json)??throw new InvalidOperationException("The retained QA report is malformed.");
     }

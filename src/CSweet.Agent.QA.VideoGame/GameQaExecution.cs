@@ -86,7 +86,17 @@ public sealed partial class SpecialistAgent
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
                 throw new InvalidOperationException("The retained report conflicts with the observed browser failure.");
-            if (savedReport is not null) return await FinishReportAsync(savedReport);
+            if (savedReport is not null)
+            {
+                if (savedReport.Passed && !journal.ResumedAudit)
+                {
+                    using var auditClient = context.CreateChatClient(new AgentLlmSelection(
+                        Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an approved QA provider."),
+                        Settings.GetString("llmModel")));
+                    await journal.AuditPassAsync(auditClient, savedReport, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, token);
+                }
+                return await FinishReportAsync(savedReport);
+            }
             // Missing browser compute is infrastructure: wait without a model call or verdict, so the ticket never
             // returns to engineering for it. The platform re-dispatches QA and this check runs again.
             if (browser.UsesSeparateCompute && BrowserAcceptance.Required(input.Planning!) && browser.CompletedBuild is null &&
@@ -111,9 +121,10 @@ public sealed partial class SpecialistAgent
                     interactions.ValidateScenarioEvidence(report);
                     BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
                     BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
+                    await journal.AuditPassAsync(client, report, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, ct);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
                 }, ValidateBrowserResult, recorder);
-            var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, assignment.QualityDeployment == null ? null : DeliveryInstructions.Review,
+            var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, QualityEvidenceReview.Guidance + (assignment.QualityDeployment == null ? "" : DeliveryInstructions.Review),
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
                 interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
@@ -196,6 +207,8 @@ public sealed partial class SpecialistAgent
                     reportBudget, SpecialistAgent.ResolveOutputTokens(Settings), token);
             }
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
+            if (reportBudget.AcceptedReport is null)
+                await journal.AuditPassAsync(client, outcome, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, token);
             return await FinishReportAsync(outcome!);
 
             void ValidateBrowserResult(GameQaOutcome report)
@@ -362,7 +375,9 @@ internal static partial class GameQaExecution
         Browser smoke evidence establishes startup and loading only; gameplay, input, FPS and real devices need their own checks.
         How deep to test is set by the ticket: the verification notes in each prompt say which criteria need live interaction
         evidence. For those, start with run_scenario_contract (the author's shared scenario run, repeated independently), then use
-        test_web_interactions only where its checks do not really measure a criterion, and optionally to settle another criterion you cannot judge from the build,
+        test_web_interactions independently for each ordered journey and where shared checks do not really measure a criterion.
+        Cover the complete sequence in one normal run, capture visible cues before inputs and cite the criterion on assertions.
+        Focused checks may also use the build,
         tests and source. Do not test beyond the criteria. Save independent untracked Playwright scripts using
         save_browser_test_script, then submit the returned path. Source-bound drafts are restored after continuation;
         do not rewrite them merely because the workspace path changed. Scripts receive page, context, origin and

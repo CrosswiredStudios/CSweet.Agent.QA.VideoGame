@@ -71,6 +71,9 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal int RunsUsed => state?.Run ?? 0;
     internal int MaximumRuns => policy.MaximumRuns;
     /// <summary>Acceptance criteria (zero-based) whose most recent assertion in this stage was satisfied.</summary>
+    internal IReadOnlyDictionary<int,string> IndependentRuns => (state?.CriterionResults ?? [])
+        .Where(x => x.Satisfied && x.IndependentEvidence is not null)
+        .ToDictionary(x => x.Index, x => $"Run {x.Run}: {x.IndependentEvidence}");
     internal IReadOnlySet<int> SatisfiedCriteria => (state?.CriterionResults ?? []).Where(x => x.Satisfied).Select(x => x.Index).ToHashSet();
     internal bool HasScript(string script)
     {
@@ -410,8 +413,14 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     private async Task<State> CompleteReportAsync(State run, Report report, ZipArchive zip, CancellationToken token)
     {
         var results = (run.CriterionResults ?? []).ToDictionary(item => item.Index);
-        foreach (var check in report.Checks.Where(item => item.Criterion is not null && item.Kind is not ("observation" or "inconclusive")))
-            results[check.Criterion!.Value] = new(check.Criterion.Value, check.Satisfied && report.ScriptError is null, run.Run);
+        foreach (var group in report.Checks.Where(item => item.Criterion is not null && item.Kind is not ("observation" or "inconclusive"))
+            .GroupBy(item => item.Criterion!.Value))
+        {
+            var satisfied = group.All(check => check.Satisfied) && report.ScriptError is null && report.Errors.Count == 0;
+            var evidence = satisfied && report.Passed && run.Script != ScenarioScript
+                ? GameQaExecution.Excerpt(string.Join("\n", group.Select(c => c.Name + ": " + c.Evidence)), 2000) : null;
+            results[group.Key] = new(group.Key, satisfied, run.Run, evidence);
+        }
         var assessment = run.ScenarioAssessment;
         if (run.Script == ScenarioScript && zip.Entries.SingleOrDefault(entry => entry.FullName == "scenarios.json") is { } scenarios)
         {
@@ -573,7 +582,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         ProbeRepair? Repair=null, string? ImageFixturePath=null, bool ImageRepairSpent=false, string? ImageOriginalScriptSha256=null, Guid? LocalImageRequestId=null);
     internal sealed record ProbeRepair(string Reason, IReadOnlyList<Check> Checks, bool RequiresConsoleControl = false);
     /// <summary>The most recent assertion about one acceptance criterion in this stage.</summary>
-    internal sealed record CriterionResult(int Index,bool Satisfied,int Run);
+    internal sealed record CriterionResult(int Index,bool Satisfied,int Run,string? IndependentEvidence = null);
     internal sealed record Request(long Generation,string Key,ComputeCommand Command);
     internal sealed record Report(Guid RequestId,string SourceCommitSha,string BuildSha256,string ScriptSha256,string BrowserVersion,bool Passed,
         IReadOnlyList<Check> Checks,IReadOnlyList<string> Errors,string EvidenceSha256,int EvidenceBytes,

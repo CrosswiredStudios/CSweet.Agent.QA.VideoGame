@@ -23,7 +23,7 @@ candidate. The platform independently rechecks these gates before accepting QA.
 ## Contract
 
 - Package ID: `com.csweet.video-game-qa`
-- Version: `5.13.0`
+- Version: `5.13.1`
 
 Aggregate reporting uses `GameQaJournal.ReadReportEvidenceAsync` for bounded real command excerpts and `GameQaFinalization.Assessment` for retained public evaluation notes. `GameQaFinalization` sends a report-only structured-response request with no investigation tools or repeated raw evidence pages. Execution and reporting use the installation's configured model capacity, without smaller task token limits. Report handoffs and previous draft arguments are retained beyond the former 64k/16k character cutoffs. Large minified source stays in the journal, and failed checks are never erased by packet compaction.
 
@@ -57,7 +57,7 @@ Keep `csweet-plugin.json` at the repository root. Import a reviewed GitHub commi
 clone this repository as an immediate child of C-Sweet's configured local agent catalog. Review
 the exact manifest, grants, activation mode, and source before approving installation.
 
-Built with `CSweet.Agent.SDK` 5.69.0 and the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.70.0 and the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds
@@ -335,6 +335,10 @@ Use the assigned immutable QA site without a Git checkout or product rebuild for
 ## Independent review
 
 The `review-verification-v1` specialization advertises support through the existing `work.execution.run` callback. Measures a specific verification request on an authorized pre-integration publication. Returns evidence to the independent reviewer while preserving integrated QA. Uses the shared browser record inventory. It requires no additional grants.
+
+## [Version 5.13.1](releases/5.13.1.md)
+
+QA reviews evidence for ordered journeys, affected consumers and reproducible validation.
 
 ## Git history in [version 5.13.0](releases/5.13.0.md)
 

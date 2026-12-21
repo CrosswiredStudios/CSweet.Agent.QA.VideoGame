@@ -50,7 +50,11 @@ public sealed partial class SpecialistAgent
             using var reportBudget = new GameQaReport.CorrectionBudget(token, stopAfterSavedReport: true);
             void Validate(GameQaOutcome report) { _ = DeliveryScopeEvidence.Bind(report, candidate); browsers.Validate(report); }
             var reportTool = GameQaReport.CreateTool(workspace.Path, candidate.Digest, input.Planning!.AcceptanceCriteria,
-                reportBudget, async (report, ct) => { await workspace.VerifySourceUnchangedAsync(ct); await journal.SaveReportAsync(report, ct); }, Validate);
+                reportBudget, async (report, ct) => {
+                    await journal.AuditPassAsync(client, report, browsers.IndependentRuns, browsers.ReportEvidence(), ct);
+                    await workspace.VerifySourceUnchangedAsync(ct);
+                    await journal.SaveReportAsync(report, ct);
+                }, Validate);
             var options = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", workspace.Path, shell,
                 "Test instrumentation is not application behavior. Verify real source in bounded reads; never treat truncated text as complete source or an injected bridge as a product feature.",
                 contextTokens, outputTokens, reportTool, journal);
@@ -60,7 +64,7 @@ public sealed partial class SpecialistAgent
             options.ChatOptions!.Tools!.Add(workingNote.Tool());
             var harness = client.AsHarnessAgent(options);
             var session = await harness.CreateSessionAsync(token); GameQaReport.Reset(workspace.Path);
-            var handoff = "Validate ONLY the supplied acceptance criteria for this complete immutable candidate. " +
+            var handoff = QualityEvidenceReview.Guidance + "Validate ONLY the supplied acceptance criteria for this complete immutable candidate. " +
                 "Each reported validation command must contain exactly one repositories/<repositoryId N format> path. " +
                 (assignment.QualityDeployment == null ? "Inspect relevant source in small bounded reads. " : DeliveryInstructions.Review + " Use site for browser checks. ") +
                 "Save a focused plan, execute missing checks, then submit_qa_report immediately. " +
@@ -74,6 +78,8 @@ public sealed partial class SpecialistAgent
                 JsonSerializer.Serialize(new { assignment.Instructions, Candidate = candidate, input.Planning }) +
                 "\n" + await journal.ReadEvidenceAsync(token) + "\n" + await browsers.EvidenceAsync(token);
             var report = await journal.ReadResumeReportAsync(token);
+            if (report is not null && !journal.ResumedAudit)
+                await journal.AuditPassAsync(client, report, browsers.IndependentRuns, browsers.ReportEvidence(), token);
             if (report is null)
             {
                 AgentResponse? evaluation = null;
@@ -97,6 +103,8 @@ public sealed partial class SpecialistAgent
                         GameQaFinalization.Assessment(evaluation),
                         reportBudget, reportOutputTokens, token);
                 report = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(workspace.Path, token, reportBudget.LastRejection);
+                if (reportBudget.AcceptedReport is null)
+                    await journal.AuditPassAsync(client, report, browsers.IndependentRuns, browsers.ReportEvidence(), token);
             }
             Validate(report);
             GameQaExecution.ValidateOutcome(report, candidate.Digest); GameQaExecution.ValidateCriterionCoverage(report, input.Planning.AcceptanceCriteria);

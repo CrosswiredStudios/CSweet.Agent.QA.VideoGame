@@ -41,9 +41,9 @@ internal static class BrowserAcceptance
               string.Join("; ", policy.InteractionCriteria.Select(i => $"{i}: {criteria[i]}")) +
               ". First call run_scenario_contract: it repeats the author's shared browser scenario run on this exact build, judges every check " +
               "from emitted events, reports one assertion per criterion and compares the run with each generated observation record. " +
-              QaScenarioAssessment.VerdictGuidance + " Use further test_web_interactions scripts only to " +
+              QaScenarioAssessment.VerdictGuidance + " Use independent test_web_interactions for every ordered journey and to " +
               "settle a declared criterion the scenario checks do not really measure; cite it (check(name, satisfied, evidence, { criterion: index })). " +
-              GameQaInteractionTesting.ProbeGuidance + " Other criteria need no live interaction evidence; judge them from the build, tests, source and smoke result."
+              GameQaInteractionTesting.ProbeGuidance + " For other focused criteria use the build, tests, source and smoke result."
             : WorkItemVerifications.IsDeclared(planning)
                 ? "No acceptance criterion is declared as needing live interaction evidence. test_web_interactions is optional: use it only to settle a specific criterion you cannot judge otherwise."
                 : "This ticket was planned before interaction declarations existed. Use test_web_interactions only where a criterion needs behavior observed in the running build.";

@@ -121,6 +121,7 @@ public sealed class BrowserRecoveryTests
 
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData("scenario-timing")]
+    [InlineData("scenario-journey")]
     [InlineData("scenario-build-mismatch")]
     [InlineData("scenario-failed-check")]
     [InlineData("scenario-changed-assertion")]
@@ -202,7 +203,7 @@ public sealed class BrowserRecoveryTests
         var consoleControl = scenario.StartsWith("local-console-", StringComparison.Ordinal);
         var image = scenario.StartsWith("local-image-", StringComparison.Ordinal);
         var productError = scenario is "local-console-product-error" or "local-image-unrelated" or "local-image-persistent" or "local-image-undetected" or "local-image-no-receipt";
-        var criterion = image ? "The detector accepts a clean page and rejects a real image request, identifying its URL." : "Boots in browser";
+        var criterion = scenario == "scenario-journey" ? "Enter normally, observe the prompt, confirm and return in order." : image ? "The detector accepts a clean page and rejects a real image request, identifying its URL." : "Boots in browser";
         const string probeUrl = "http://127.0.0.1:4321/qa-card.png";
         const string imageScript = """
             await page.goto(origin);
@@ -226,6 +227,7 @@ public sealed class BrowserRecoveryTests
         var currentBuildContent = new string('b', 64);
         var blocker = scenario switch
         {
+            "scenario-journey" => "requires an independent criterion-linked journey",
             "scenario-build-mismatch" => "was generated for build content SHA-256",
             "scenario-failed-check" => "The exact web build failed browser checks",
             "scenario-changed-assertion" => "disagrees with the independent scenario contract",
@@ -567,6 +569,10 @@ public sealed class BrowserRecoveryTests
                     (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
                 runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, cancellation) =>
                 {
+                    if (request.GetRawText().Contains("Audit the proposed QA pass"))
+                        return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
+                            assessments = new[] { new { supported = true, requiresJourney = scenario == "scenario-journey", reason = "Recorded browser check" } }
+                        }) }));
                     var call = ++calls;
                     if (candidateBrowser && call == 1)
                     {
@@ -1020,10 +1026,14 @@ public sealed class BrowserRecoveryTests
                 runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, _) =>
                 {
                     var prompt = request.GetRawText();
+                    if (request.GetRawText().Contains("Audit the proposed QA pass"))
+                        return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
+                            assessments = new[] { new { supported = true, requiresJourney = scenario == "scenario-journey", reason = "Recorded browser check" } }
+                        }) }));
                     var call = ++modelCalls;
                     if (call == 1)
                     {
-                        Assert.Contains(blocker is null ? "Observed values or event traces vary by run" :
+                        Assert.Contains(blocker is null || scenario == "scenario-journey" ? "Observed values or event traces vary by run" :
                             failedScenario ? "The independent browser scenario has failed checks" : blocker, prompt);
                         if (missingPrecondition)
                         {
@@ -1043,7 +1053,7 @@ public sealed class BrowserRecoveryTests
                                 passed, summary = blocker is null ? "The trace varies while the same threshold passes." : "Observed the scenario blocker.",
                                 findings = passed ? Array.Empty<string>() : new[] { blocker! },
                                 validations = new[] { new GitValidationResult("browser fixture run", !failedScenario || passed, failedScenario && !passed ? 1 : 0, "Observed fixture run") },
-                                criteria = new[] { new GameQaCriterion(criterion, !failedScenario || passed, "Recorded browser observation") }
+                                criteria = new[] { new GameQaCriterion(criterion, (!failedScenario && scenario != "scenario-journey") || passed, "Recorded browser observation") }
                             }
                         } }
                     }, json));

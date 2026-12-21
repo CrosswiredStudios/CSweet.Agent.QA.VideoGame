@@ -138,6 +138,8 @@ public sealed class VerificationDeliveryTests
             })
             .RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, async (request, token) =>
             {
+                if (request.GetRawText().Contains("Audit the proposed QA pass"))
+                    return JsonSerializer.SerializeToElement(new { text = """{"assessments":[{"supported":true,"requiresJourney":false,"reason":"Observed seven checks."}]}""" });
                 var call = ++calls;
                 if (live && runnerCalls == 0)
                 {
