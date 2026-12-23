@@ -53,13 +53,13 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         }
     }
     private bool CanRepair => state is { Complete: true } last && last.Run <= policy.MaximumRuns &&
-        last.Script != ScenarioScript && last.Report is { Errors.Count: 0 } report &&
+        !QaScenarioPlan.IsScenario(last.Script) && last.Report is { Errors.Count: 0 } report &&
         (last.Repair is not null || !report.Passed &&
             (report.ScriptError is not null || report.Checks.Any(c => IsAssertion(c) && !c.Satisfied)));
     // A stopped legacy probe may have emitted its fixture error directly on the monitored page.
     // Keep that receipt failed until a fresh measurement repeats every assertion with the recorded runner control.
     private bool CanRepeatConsoleControl => FollowsBlockedAttempt(assignment) &&
-        state is { Complete: true } last && last.Run <= policy.MaximumRuns && last.Script != ScenarioScript &&
+        state is { Complete: true } last && last.Run <= policy.MaximumRuns && !QaScenarioPlan.IsScenario(last.Script) &&
         last.Report is { Passed: false, ScriptError: null, Errors.Count: 1 } report &&
         last.Script.Contains("console.error", StringComparison.Ordinal) &&
         last.Script.Contains(report.Errors[0], StringComparison.Ordinal) &&
@@ -195,7 +195,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                 (state?.ImageFixturePath is not null && state.Repair is not null)))
                 return new { pending=false, budgetSpent=true, evidence=Evidence, instruction=FailureFeedback };
             var repeatConsoleControl = CanRepeatConsoleControl && !string.IsNullOrWhiteSpace(repairReason) && script.Contains("emitControlConsoleError", StringComparison.Ordinal);
-            var correcting = (CanRepair || repeatConsoleControl) && !string.IsNullOrWhiteSpace(repairReason) && script != ScenarioScript;
+            var correcting = (CanRepair || repeatConsoleControl) && !string.IsNullOrWhiteSpace(repairReason) && !QaScenarioPlan.IsScenario(script);
             if (CanRepeatConsoleControl && !repeatConsoleControl)
                 return new { pending = false, budgetSpent = false, evidence = Evidence, instruction =
                     "Repeat the original assertion names and criteria with emitControlConsoleError() and repairReason, or submit a nonpassing report." };
@@ -270,13 +270,14 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     /// </summary>
     internal AIFunction ScenarioTool(GameQaBrowserScripts scripts, Action? onPending = null) => AIFunctionFactory.Create(async (CancellationToken token) =>
     {
-        var saved = JsonSerializer.SerializeToElement(await scripts.Tool().InvokeAsync(new AIFunctionArguments { ["script"] = ScenarioScript }, token), Json);
+        var plan = QaScenarioPlan.Create(source.Path, assignment.QualityDeployment is not null);
+        var saved = JsonSerializer.SerializeToElement(await scripts.Tool().InvokeAsync(new AIFunctionArguments { ["script"] = plan.Script }, token), Json);
         var path = saved.GetProperty("testScriptPath").GetString()!;
         return await Tool(onPending).InvokeAsync(new AIFunctionArguments { ["testScriptPath"] = path }, token);
     }, "run_scenario_contract",
         "Run the shared browser scenario contract on the exact build test_web_build tested: it opens the build with ?csweet-scenarios, " +
         "calls window.csweetScenarios.run(), judges every check from its expected and observed values (a check whose observation cites no " +
-        "emitted event fails), reports one check per acceptance criterion, and compares the run with every observation record's generated " +
+        "emitted event fails), repeats scoped runs on verified deployment subdirectories and compares each run with its own generated " +
         "csweet:observed section in this source. It is the same runner the author's receipt used. Run it first when the ticket declares " +
         "browser interaction; it counts as one behavioral run.");
 
@@ -417,21 +418,22 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             .GroupBy(item => item.Criterion!.Value))
         {
             var satisfied = group.All(check => check.Satisfied) && report.ScriptError is null && report.Errors.Count == 0;
-            var evidence = satisfied && report.Passed && run.Script != ScenarioScript
+            var evidence = satisfied && report.Passed && !QaScenarioPlan.IsScenario(run.Script)
                 ? GameQaExecution.Excerpt(string.Join("\n", group.Select(c => c.Name + ": " + c.Evidence)), 2000) : null;
             results[group.Key] = new(group.Key, satisfied, run.Run, evidence);
         }
         var assessment = run.ScenarioAssessment;
-        if (run.Script == ScenarioScript && zip.Entries.SingleOrDefault(entry => entry.FullName == "scenarios.json") is { } scenarios)
+        if (QaScenarioPlan.IsScenario(run.Script))
         {
-            if (scenarios.Length is < 1 or > 2 * 1024 * 1024)
-                throw new InvalidOperationException("The scenario evaluation exceeds its verified bound.");
-            await using var stream = scenarios.Open();
-            using var reader = new StreamReader(stream);
-            var capture = BrowserScenarios.ReadEvaluation(await reader.ReadToEndAsync(token));
-            assessment = capture is null
-                ? new QaScenarioAssessment("The shared scenario run attached an unreadable evaluation.", ["The independent browser scenario evaluation could not be read."])
-                : QaScenarioAssessment.Review(capture, source.Path);
+            var plan = QaScenarioPlan.Create(source.Path, assignment.QualityDeployment is not null);
+            assessment = QaScenarioPlan.Missing;
+            if (run.Script == plan.Script && zip.Entries.SingleOrDefault(entry => entry.FullName == "scenarios.json") is
+                { Length: >= 1 and <= 2 * 1024 * 1024 } scenarios)
+            {
+                await using var stream = scenarios.Open();
+                using var reader = new StreamReader(stream);
+                assessment = plan.Review(await reader.ReadToEndAsync(token));
+            }
             await journal.RecordAsync("browser-scenario-assessment", "Shared scenario run compared with generated observation records", assessment, token);
         }
         await journal.RecordAsync("browser-check-result", "Independent exact-build Playwright assertions", report, token);

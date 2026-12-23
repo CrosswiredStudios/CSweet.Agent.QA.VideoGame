@@ -19,7 +19,7 @@ public sealed partial class SpecialistAgent : VideoGameSpecialistAgentBase
     internal const int DefaultOutputTokens = 128_000;
     private const int MinimumOutputTokens = 1_000;
     public override string AgentId => "com.csweet.video-game-qa";
-    public override string Version => "5.13.1";
+    public override string Version => "5.13.2";
     protected override AgentConfigurationBuilder Configure(AgentConfigurationBuilder builder) =>
         base.Configure(builder)
             .Number("maxContextWindowTokens", "Maximum context-window tokens", required: true,
@@ -46,5 +46,7 @@ public sealed partial class SpecialistAgent : VideoGameSpecialistAgentBase
             MinimumOutputTokens + 1);
     protected override string RoleKey => "game-quality-assurance";
     protected override string ArtifactTypeKey => "video-game.qa-evaluation-plan.v1";
-    protected override string RolePrompt => "Own risk-based test strategy, exact build execution, reproducible defects, regression, compatibility, accessibility checks, and validation evidence. Never accept an untested or stale build.";
+    protected override string RolePrompt => "Own risk-based test strategy, exact build execution, reproducible defects, regression, compatibility, accessibility checks, and validation evidence. Never accept an untested or stale build. " +
+        "The current run_scenario_contract tool checks the deployed root and separately runs generated observation records on their declared deployed subdirectories. " +
+        "When investigating earlier evidence, distinguish what ran then from what a fresh check can verify. Advice is not a new test result.";
 }

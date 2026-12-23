@@ -10,7 +10,6 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
     private DeliveryCandidateWorkspace? snapshot;
     private Guid? candidateRepositoryId;
     internal ReadOnlyMemory<byte> DeploymentPackage { get; private set; }
-    private DeliveryCandidateWorkspace? deployment;
     private GameQaWorkspace? code;
     private IReadOnlyDictionary<string, string> hashes = new Dictionary<string, string>();
     internal string Path { get; private set; } = "";
@@ -75,7 +74,7 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
         await GameQaWorkspace.VerifySourceUnchangedAsync(Path, hashes, ct);
         if (assignment.QualityDeployment is not null)
         {
-            if ((snapshot ?? deployment) is { } materialized) await materialized.VerifySourceUnchangedAsync(ct);
+            VerifySiteContents();
             return;
         }
         if (code is not null)
@@ -121,14 +120,45 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
     }
     public async ValueTask DisposeAsync() { if (snapshot is not null) await snapshot.DisposeAsync(); }
 
+    // Hash original archive bytes, and compare native relative paths on disk. ZIP entries
+    // always use '/' even when the filesystem enumerates nested paths with '\'.
+    private void VerifySiteContents()
+    {
+        var pending = new Stack<string>();
+        pending.Push(System.IO.Path.Combine(Path, "site"));
+        while (pending.TryPop(out var entry))
+        {
+            var attributes = File.GetAttributes(entry);
+            if (attributes.HasFlag(FileAttributes.ReparsePoint)) throw new InvalidOperationException("Links are forbidden in the QA site.");
+            if (attributes.HasFlag(FileAttributes.Directory))
+            {
+                foreach (var child in Directory.EnumerateFileSystemEntries(entry)) pending.Push(child);
+            }
+            else if (!hashes.ContainsKey(System.IO.Path.GetRelativePath(Path, entry)))
+                throw new InvalidOperationException("QA added files to the tested site.");
+        }
+    }
+
     // The aggregate owns disposal. Browser helpers receive only this repository's immutable files.
     internal static async Task<GameQaInputWorkspace> FromCandidateAsync(DeliveryCandidateWorkspace workspace,
         Guid repositoryId, string commit, CancellationToken token)
     {
         var result = new GameQaInputWorkspace { Path = System.IO.Path.Combine(workspace.Path, "repositories", repositoryId.ToString("N")),
-            Commit = commit, candidateRepositoryId = repositoryId, deployment = workspace, DeploymentPackage = workspace.DeploymentPackage };
+            Commit = commit, candidateRepositoryId = repositoryId, DeploymentPackage = workspace.DeploymentPackage };
         var hashes = new Dictionary<string, string>(StringComparer.Ordinal);
-        foreach (var file in Directory.EnumerateFiles(result.Path, "*", SearchOption.AllDirectories))
+        if (!workspace.DeploymentPackage.IsEmpty)
+        {
+            using var zip = new System.IO.Compression.ZipArchive(new MemoryStream(workspace.DeploymentPackage.ToArray(), false));
+            foreach (var entry in zip.Entries)
+            {
+                var relative = System.IO.Path.Combine("site", entry.FullName.Replace('/', System.IO.Path.DirectorySeparatorChar));
+                await using var input = entry.Open();
+                hashes.Add(relative, Convert.ToHexString(await SHA256.HashDataAsync(input, token)));
+            }
+            result.hashes = hashes;
+            result.VerifySiteContents();
+        }
+        else foreach (var file in Directory.EnumerateFiles(result.Path, "*", SearchOption.AllDirectories))
         {
             await using var stream = File.OpenRead(file);
             hashes.Add(System.IO.Path.GetRelativePath(result.Path, file), Convert.ToHexString(await SHA256.HashDataAsync(stream, token)));

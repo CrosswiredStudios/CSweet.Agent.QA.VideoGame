@@ -11,6 +11,9 @@ internal sealed record QaScenarioAssessment(string Note, IReadOnlyList<string> B
         "Judge whether each check measures its criterion and whether the written record contradicts the evidence.";
 
     internal static QaScenarioAssessment Review(ScenarioCapture run, string sourceRoot)
+        => Review(run, GameQaInteractionTesting.ScenarioRecords(sourceRoot));
+
+    internal static QaScenarioAssessment Review(ScenarioCapture run, IReadOnlyList<(string Path, ScenarioCapture Capture)> records)
     {
         var note = new StringBuilder("Shared browser scenario run on this exact build:\n")
             .Append(BrowserScenarios.Summarize(run, 3500));
@@ -18,7 +21,6 @@ internal sealed record QaScenarioAssessment(string Note, IReadOnlyList<string> B
         if (!run.Valid || !run.Passed || run.Scenarios.Any(s => !s.Passed || s.Checks.Any(c => !c.Passed)))
             blockers.Add("The independent browser scenario has failed checks or invalid evidence. " + BrowserScenarios.Summarize(run, 1400));
 
-        var records = GameQaInteractionTesting.ScenarioRecords(sourceRoot);
         if (records.Count == 0)
             note.Append("\nNo observation record in this source has a generated csweet:observed section. Review any required written record against the live evidence.");
         foreach (var (path, recorded) in records)
