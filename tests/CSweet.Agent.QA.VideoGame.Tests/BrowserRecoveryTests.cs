@@ -189,12 +189,18 @@ public sealed class BrowserRecoveryTests
     [InlineData("local-vite-pass")]
     [InlineData("local-vite-unavailable")]
     [InlineData("local-vite-static")]
+    [InlineData("local-vite-final")]
+    [InlineData("local-vite-final-gap")]
     public Task Clean_development_launch_requires_fresh_Chromium_evidence_on_the_assigned_commit(string scenario) =>
         RunRecoveryAsync(false, scenario);
 
     [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Live_independent_audit_checks_the_clean_development_launch() =>
         RunRecoveryAsync(false, "local-vite-live");
+
+    [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
+    public Task Live_independent_audit_checks_all_eight_clean_checkout_obligations() =>
+        RunRecoveryAsync(false, "local-vite-final-live");
 
     private static async Task<JsonElement> AuditLaunchAsync(JsonElement request, CancellationToken ct)
     {
@@ -227,6 +233,11 @@ public sealed class BrowserRecoveryTests
         var consoleControl = scenario.StartsWith("local-console-", StringComparison.Ordinal);
         var image = scenario.StartsWith("local-image-", StringComparison.Ordinal);
         var vite = scenario.StartsWith("local-vite-", StringComparison.Ordinal);
+        var finalLaunch = scenario.StartsWith("local-vite-final", StringComparison.Ordinal);
+        var launchFixture = finalLaunch ? JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(
+            Path.Combine(AppContext.BaseDirectory, "Fixtures", "neon-breaker-16.json"))) : default;
+        var previous = finalLaunch ? launchFixture.GetProperty("report").Deserialize<GameQaOutcome>(json)! : null;
+        var held = scenario == "local-vite-final-gap";
         var failedLaunch = scenario is "local-vite-static" or "local-vite-unavailable";
         var productError = scenario is "local-console-product-error" or "local-image-unrelated" or "local-image-persistent" or "local-image-undetected" or "local-image-no-receipt";
         var criterion = scenario == "scenario-journey" ? "Enter normally, observe the prompt, confirm and return in order." : image ? "The detector accepts a clean page and rejects a real image request, identifying its URL." : "Boots in browser";
@@ -274,10 +285,14 @@ public sealed class BrowserRecoveryTests
                     observed = contrast, passed, evidence = new[] { 0 } } } } }
         }, json);
         var members = new[] { new ArtifactPackageMemberDigest(Guid.NewGuid(), Guid.NewGuid(), "brief", digest) };
+        string[] criteria = previous?.Criteria.Select(c => c.Criterion).ToArray() ?? [criterion];
         var input = new WorkExecutionInputV1(project, Guid.NewGuid(), 1,
-            new(["Validate"], [criterion], local ? null : [LocalQaBrowser.ExternalComputeConstraint])
+            new(finalLaunch ? launchFixture.GetProperty("planning").GetProperty("requirements").Deserialize<string[]>()! : ["Validate"],
+                criteria, finalLaunch ? launchFixture.GetProperty("planning").GetProperty("constraints").Deserialize<string[]>()! :
+                    local ? null : [LocalQaBrowser.ExternalComputeConstraint])
             {
-                Verifications = scenarioVerdict || localScenario ? [new(WorkItemVerificationKinds.BrowserSmoke),
+                Verifications = finalLaunch ? launchFixture.GetProperty("planning").GetProperty("verifications").Deserialize<WorkItemVerificationRequirement[]>(json) :
+                    scenarioVerdict || localScenario ? [new(WorkItemVerificationKinds.BrowserSmoke),
                     new(WorkItemVerificationKinds.BrowserInteraction) { CriterionIndexes = [0] }] :
                     [new(WorkItemVerificationKinds.BrowserSmoke)],
                 ArtifactPackageDigest = new(package, 1, ArtifactPackageDigestCalculator.Calculate(package, 1, members),
@@ -287,7 +302,7 @@ public sealed class BrowserRecoveryTests
             AssignmentRequirements = new("game-quality-assurance", [], [], ["work.execution.run"]),
             AssignmentSelection = new(installation, 1, digest, [], digest, DateTimeOffset.UtcNow)
         };
-        var delivery = new WorkItemDeliverySpecification(repositoryId, ["Build"], [criterion])
+        var delivery = new WorkItemDeliverySpecification(repositoryId, ["Build"], criteria)
             { DeliveryKind = "Code", BaseBranch = "story", DeliveryPlanId = Guid.NewGuid() };
         var preparationReady = !scenario.StartsWith("unready-", StringComparison.Ordinal);
         var environment = new ComputeEnvironment(environmentId, 1, 1, "running", "ready", "ephemeral",
@@ -610,6 +625,7 @@ public sealed class BrowserRecoveryTests
                 }
                 var launches = new List<LocalBrowserRun>();
                 var launchAudits = 0;
+                var reconciliations = 0;
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
                 var calls = 0;
@@ -635,16 +651,37 @@ public sealed class BrowserRecoveryTests
                     (_, _) => Task.FromResult(new GitWorkspaceCleanupResult(workspaceId, false, null)));
                 runtime.RegisterCapability<JsonElement, JsonElement>(PlatformCapabilities.LlmChatStream, (request, cancellation) =>
                 {
+                    if (finalLaunch && request.GetRawText().Contains("Reconcile a disputed clean checkout"))
+                    {
+                        reconciliations++;
+                        Assert.Contains(launches.Single(x => x.ViteLaunch).RequestId.ToString(), request.GetRawText());
+                        Assert.DoesNotContain("44565", request.GetRawText());
+                        if (scenario.EndsWith("-live")) return AuditLaunchAsync(request, cancellation);
+                        return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
+                            checks = criteria.Select((_, index) => new { supported = !held || index != 7,
+                                evidence = held && index == 7 ? "Missing measurement" : "Single measured run through clean launch." })
+                        }) }));
+                    }
                     if (vite && request.GetRawText().Contains("Audit the proposed QA pass"))
                     {
                         launchAudits++;
                         Assert.False(failedLaunch);
                         Assert.Contains("http://127.0.0.1:49861/", request.GetRawText());
-                        if (scenario == "local-vite-live") return AuditLaunchAsync(request, cancellation);
+                        if (finalLaunch)
+                        {
+                            var body = JsonSerializer.Deserialize<JsonElement>(request.GetProperty("messages").EnumerateArray()
+                                .First(m => m.GetProperty("role").GetString() == "user").GetProperty("text").GetString()!);
+                            var runs = body.GetProperty("independentRuns");
+                            Assert.Equal(8, body.GetProperty("criteria").GetArrayLength());
+                            Assert.Contains("ONE ordered clean checkout run", runs.GetProperty("5").GetString());
+                            Assert.Contains(launches.Single(x => x.ViteLaunch).RequestId.ToString(), runs.GetProperty("7").GetString());
+                            Assert.DoesNotContain("44565", runs.GetProperty("7").GetString());
+                        }
+                        if (scenario.EndsWith("-live")) return AuditLaunchAsync(request, cancellation);
                     }
                     if (request.GetRawText().Contains("Audit the proposed QA pass"))
                         return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
-                            assessments = new[] { new { supported = true, requiresJourney = scenario == "scenario-journey", reason = "Recorded browser check" } }
+                            assessments = criteria.Select((_, index) => new { supported = true, requiresJourney = scenario == "scenario-journey" || finalLaunch && index is 5 or 7, reason = "Recorded browser check" })
                         }) }));
                     var call = ++calls;
                     if (candidateBrowser && call == 1)
@@ -666,6 +703,17 @@ public sealed class BrowserRecoveryTests
                         Directory.CreateDirectory(Path.Combine(root, "dist"));
                         File.WriteAllText(Path.Combine(root, "dist", "index.html"), "<canvas></canvas>");
                         return Tool("test_web_build", new { buildDirectory = "dist", viewportWidths = new[] { 1280 }, requireWebGl = false });
+                    }
+                    if (finalLaunch)
+                    {
+                        const string script = "await page.goto(origin); const visible = await page.locator('canvas').isVisible(); " +
+                            "check('shell', visible, 'Static canvas visible', {criterion:6}); check('entry', visible, 'Rendered page', {criterion:4});";
+                        if (call == 2) return Tool("save_browser_test_script", new { script });
+                        if (call == 3) return Tool("test_web_interactions", new {
+                            testScriptPath = "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs" });
+                        Assert.True(call == 4, request.GetProperty("messages").EnumerateArray().Last().ToString());
+                        return Tool("submit_qa_report", new { previous!.Passed, previous.Summary,
+                            previous.Findings, previous.Validations, previous.Criteria });
                     }
                     if (consoleControl)
                     {
@@ -801,13 +849,17 @@ public sealed class BrowserRecoveryTests
                             [new(1280, 720, true, true, false, [])], "", 0)
                         : new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", true,
                             [new("canvas", true, "Observed visible canvas", 0)], [], "", 0);
+                    if (finalLaunch && run.Script != null)
+                        result = new GameQaInteractionTesting.Report(run.RequestId, commit, run.BuildHash, run.ScriptHash!, "Chromium fixture", true,
+                            [new("shell", true, "Static canvas visible", 6), new("entry", true, "Rendered page", 4)], [], "", 0);
                     if (run.ViteLaunch)
-                        result = new ViteLaunch.Report(run.RequestId, commit, run.BuildHash, "Chromium fixture", "v24",
-                            ["npm create vite@latest fixture -- --template vanilla-ts (separate empty directory)",
+                        result = new ViteLaunch.Report(run.RequestId, commit, run.BuildHash, "151.0.7922.34", "v24.15.0",
+                            [$"npm create vite@latest {(finalLaunch ? "neon-breaker" : "fixture")} -- --template vanilla-ts (separate empty directory)",
                              "npm install --ignore-scripts (clean source, unchanged package-lock.json)", "npm run build -> dist/index.html",
                              "npm run preview http://127.0.0.1:49860/ HTTP 200", "npm run dev -> Chromium http://127.0.0.1:49861/ HTTP 200"],
                             "http://127.0.0.1:49861/", 200, true,
-                            scenario != "local-vite-static", [], true);
+                            scenario != "local-vite-static", [], true, "11.12.1", new('c',64), new('c',64), 0,
+                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0);
                     if (probeRepair && run.Script?.Contains("offscreen target") == true)
                     {
                         var passed = run.Script.Contains("gl.FRAMEBUFFER_BINDING)") && !repairFails;
@@ -871,6 +923,18 @@ public sealed class BrowserRecoveryTests
                 if (vite) retry = retry with { Attempt = 2, PriorOutcomes = [waiting with {
                     Disposition = WorkExecutionDispositions.Blocked, OutcomeCode = "blocked", Summary = "No development origin in Chromium.",
                     Diagnostics = [WorkExecutionDiagnostics.DecisionRequired], Evidence = [new("commit", "Tested source", commit)] }] };
+                if (finalLaunch) retry = retry with { Attempt = 3, PriorOutcomes = [.. retry.PriorOutcomes!, waiting with {
+                    AttemptId = Guid.NewGuid(), Disposition = WorkExecutionDispositions.Blocked, OutcomeCode = "blocked",
+                    Summary = previous!.Summary, Output = launchFixture.GetProperty("report"), Diagnostics = [WorkExecutionDiagnostics.DecisionRequired],
+                    Evidence = [new("commit", "Tested source", commit), new("qa-development-launch", "vite-dev-chromium-v1", launchFixture.GetProperty("receipt").GetString()!)] }] };
+                if (finalLaunch)
+                {
+                    var prior = retry with { Attempt = 2, AttemptId = retry.PriorOutcomes!.Last().AttemptId };
+                    await using var retained = await GameQaInputWorkspace.PrepareAsync(prior, delivery, context, default);
+                    var previousJournal = new GameQaJournal(prior, input, retained.SourceIdentity, context.Platform);
+                    await previousJournal.RecordAsync("vite-launch", "Earlier run", launchFixture.GetProperty("receipt"), default);
+                    await previousJournal.SaveReportAsync(previous!, default);
+                }
                 if (scenario == "local-image-interrupted")
                 {
                     try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry, cancellationToken: interruption.Token); }
@@ -926,8 +990,24 @@ public sealed class BrowserRecoveryTests
                 if (vite)
                 {
                     Assert.Single(launches, x => x.ViteLaunch);
-                    Assert.Single(verdict.Evidence, e => e.Kind == "qa-development-launch" && e.Name == "vite-dev-chromium-v1");
-                    Assert.True(launchAudits == (failedLaunch ? 0 : 1), $"Observed {launchAudits} audits. {verdict.Summary}");
+                    Assert.True(verdict.Evidence.Count > 0, verdict.Summary);
+                    var measured = Assert.Single(verdict.Evidence, e => e.Kind == "qa-development-launch" && e.Name == "vite-clean-checkout-v2");
+                    if (finalLaunch)
+                    {
+                        var receipt = JsonSerializer.Deserialize<JsonElement>(measured.Value);
+                        Assert.Equal(launches.Single(r => r.ViteLaunch).RequestId, receipt.GetProperty("RequestId").GetGuid());
+                        Assert.Equal(new[] { 3, 5, 7 }, receipt.GetProperty("Criteria").Deserialize<int[]>());
+                    }
+                    if (finalLaunch) Assert.InRange(reconciliations, 1, scenario.EndsWith("-live") ? 2 : 1);
+                    if (held)
+                    {
+                        Assert.Equal(0, launchAudits);
+                        Assert.Equal(WorkExecutionDispositions.Blocked, verdict.Disposition);
+                        Assert.Contains(WorkExecutionDiagnostics.DecisionRequired, verdict.Diagnostics);
+                        return;
+                    }
+                    if (scenario.EndsWith("-live")) Assert.InRange(launchAudits, 1, 3);
+                    else Assert.True(launchAudits == (failedLaunch ? 0 : 1), $"Observed {launchAudits} audits. {verdict.Summary}");
                 }
                 if (scenario == "local-environment-gap" || failedLaunch)
                 {
@@ -940,7 +1020,15 @@ public sealed class BrowserRecoveryTests
                     return;
                 }
                 Assert.True(verdict.OutcomeCode == (repairFails || productError ? "failed" : "passed"), verdict.Summary);
-                Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
+                if (finalLaunch)
+                {
+                    Assert.Contains("8/8", verdict.Summary);
+                    var accepted = verdict.Output.Deserialize<WorkDeliveryReviewResult>(json)!;
+                    Assert.Equal(criteria, accepted.Criteria.Select(c => c.Criterion));
+                    Assert.Contains(launches.Single(x => x.ViteLaunch).RequestId.ToString(), accepted.Summary);
+                    Assert.DoesNotContain("44565", verdict.Output.ToString());
+                }
+                else Assert.Equal(summary, verdict.Output.GetProperty("summary").GetString());
                 Assert.Equal(scenario == "local-comment-rejected-twice",
                     verdict.Diagnostics.Any(x => x.Contains("rejected both QA comment lengths")));
                 Assert.Equal(retry.AttemptId, verdict.AttemptId);
@@ -948,6 +1036,7 @@ public sealed class BrowserRecoveryTests
                 Assert.Contains(states.Values, row => row.Payload.ToString().Contains("archiveBase64", StringComparison.Ordinal));
                 var expectedLaunches = image ? scenario == "local-image-unrelated" ? 2 : 3 : consoleControl ? 3 : probeRepair ? 4 : localScenario ? 2 : 1;
                 if (vite) expectedLaunches++;
+                if (finalLaunch) expectedLaunches++;
                 if (image)
                 {
                     Assert.All(launches, launch => Assert.Equal(launches[0].BuildHash, launch.BuildHash));
@@ -967,8 +1056,10 @@ public sealed class BrowserRecoveryTests
                     else Assert.Equal(GameQaInteractionTesting.ScenarioScript, launches[1].Script);
                     Assert.Equal(launches[0].BuildHash, launches[1].BuildHash);
                 }
+                var acceptedCalls = (calls, launchAudits);
                 host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
                 reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.Equal(acceptedCalls, (calls, launchAudits));
                 Assert.True(reply.Succeeded, reply.Error);
                 Assert.Equal(verdict.AttemptId, reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!.AttemptId);
                 Assert.Equal(expectedLaunches, launches.Count);
@@ -979,6 +1070,8 @@ public sealed class BrowserRecoveryTests
                 else if (image) Assert.Equal(recovering ? 3 : 5, calls);
                 else if (consoleControl) Assert.Equal(productError ? 5 : 4, calls);
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : 10, calls);
+                else if (finalLaunch) Assert.Equal(4, calls);
+                else if (scenario == "local-vite-live") Assert.InRange(calls, 2, 5);
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);
@@ -1311,7 +1404,9 @@ public sealed class BrowserRecoveryTests
                 if (vite)
                 {
                     using (var writer = new StreamWriter(archive.CreateEntry("package.json").Open()))
-                        writer.Write("""{"devDependencies":{"vite":"7.3.6"}}""");
+                        writer.Write(finalLaunch
+                            ? """{"name":"neon-breaker","scripts":{"dev":"vite","build":"tsc && vite build","preview":"vite preview"},"devDependencies":{"vite":"^8.4.5","typescript":"~7.1.2"}}"""
+                            : """{"devDependencies":{"vite":"7.3.6"}}""");
                     using var lockFile = new StreamWriter(archive.CreateEntry("package-lock.json").Open());
                     lockFile.Write("{}");
                 }

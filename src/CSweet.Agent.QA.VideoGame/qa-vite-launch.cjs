@@ -40,6 +40,7 @@ async function npm(cwd, args, timeout, use) {
       timer = setTimeout(() => reject(Error('Timeout in npm ' + args.slice(0,2).join(' '))), timeout);
     });
     await Promise.race([closed, deadline, ...(use ? [use(() => output, child)] : [])]);
+    return output.trim();
   } finally {
     clearTimeout(timer);
     if (child.pid) {
@@ -78,6 +79,20 @@ async function run(request) {
   }
   for (const name of await fs.readdir(cwd, {recursive:true})) {
     if (!(await fs.lstat(path.join(cwd, name))).isDirectory()) originals.set(name, await fingerprint(name));
+  }
+  if (!originals.has('package-lock.json') || originals.has('dist/index.html') ||
+      [...originals.keys()].some(name => name.startsWith('node_modules/')))
+    throw Error('A locked checkout without prebuilt output or installed dependencies is required.');
+  report.npm = await npm(cwd, ['--version'], 5000);
+  report.lockSha256 = originals.get('package-lock.json');
+  report.runtimeDependencies = [...new Set([...Object.keys(pkg.dependencies || {}), ...Object.keys(pkg.optionalDependencies || {}),
+    ...Object.keys(pkg.peerDependencies || {})])].length;
+  report.setup = '';
+  for (const name of ['SETUP.md', 'README.md']) {
+    if (!originals.has(name)) continue;
+    const text = await fs.readFile(path.join(cwd, name), 'utf8');
+    report.setup += name + ' ' + text.split(/\r?\n/).filter(line => /node|npm|dist|chromium|vite|launch/i.test(line))
+      .map(line => line.slice(0,180)).join(' ').slice(0,900) + '\n';
   }
   async function checkSource() {
     for (const [name, hash] of originals) {
@@ -122,6 +137,10 @@ async function run(request) {
       });
       const page = await context.newPage();
       page.on('pageerror', record);
+      report.mediaRequests = 0;
+      page.on('request', r => {
+        if (['image','media'].includes(r.resourceType()) || /\.(png|webp|jpg|svg|wav|mp3|ogg)(\?|$)/i.test(r.url())) report.mediaRequests++;
+      });
       page.on('response', r => {
         if (r.status() >= 400) record('HTTP ' + r.status() + ' on ' + new URL(r.url()).pathname);
         if (r.url() === origin + '/@vite/client' && r.ok()) report.viteClient = true;
@@ -134,6 +153,8 @@ async function run(request) {
       report.title = (await page.title()).slice(0,140);
       report.rendered = await page.evaluate(() => !document.querySelector('vite-error-overlay') &&
         Array.from(document.body.querySelectorAll('*')).some(e => e.getClientRects().length && e.clientWidth && e.clientHeight));
+      report.visibleCanvases = await page.locator('canvas:visible').count();
+      report.mediaElements = await page.locator('img,video,audio,picture').count();
       await page.screenshot({path:'evidence/dev.png',timeout:5000});
       report.steps.push('npm run dev -> Chromium ' + report.url + ' HTTP ' + report.status);
       report.passed = report.url === origin + '/' && report.status === 200 && report.viteClient === true &&
@@ -142,6 +163,7 @@ async function run(request) {
     });
   } finally { await browser.close(); }
   await checkSource();
+  report.restoredLockSha256 = await fingerprint('package-lock.json');
   await fs.writeFile('evidence/result.json', JSON.stringify(report));
 }
 if (require.main === module) run(JSON.parse(process.argv[2])).catch(error => { console.error(error.message); process.exitCode = 1; });

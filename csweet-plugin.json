@@ -9,6 +9,7 @@
     ],
     "specializationKeys": [
       "vite-dev-chromium-v1",
+      "vite-clean-checkout-v2",
       "review-verification-v1",
       "video-game-development",
       "test-planning",
@@ -21,7 +22,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.14.0",
+  "version": "5.15.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"

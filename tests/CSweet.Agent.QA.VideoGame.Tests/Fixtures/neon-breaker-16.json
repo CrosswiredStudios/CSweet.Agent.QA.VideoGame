@@ -1,0 +1,142 @@
+{
+  "planning": {
+    "constraints": [
+      "Desktop web only, verified only in Chromium; mobile, touch, console and native apps are non-goals.",
+      "Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite, with package-lock.json and no runtime dependencies.",
+      "All graphics and audio are generated in code; external art or audio assets, including external image or audio files, are excluded.",
+      "Technical Director chose Framework-free (HTML5 Canvas 2D + Web Audio API) with TypeScript and Vite, TypeScript. Desktop-web-only, Chromium-verified 2D brick-breaker needs fast iteration, precise fixed-timestep ball physics with substepping to prevent tunneling, and full control over code-generated neon rendering and synthesized chiptune. Framework-free Canvas/Web Audio avoids Phaser runtime and learning overhead and Godot/Unity export weight, with no runtime dependencies. Tradeoff: the team must build and maintain its own physics, input, states, particles and audio generation instead of reusing engine systems.",
+      "Repository build prerequisite. Inspect the existing project and follow the build binding supplied at dispatch. If a repository declaration is required, provide or reuse it. Validate clean setup, checks, build and the launchable static-site output on the candidate.",
+      "Approved criterion fdb45ca3c73e6101e847a7c430be8041ca38f33352efee396685abf4a1364679 [roadmap-epic-1.story-2]: From a clean checkout, npm create vite@latest neon-breaker -- --template vanilla-ts scaffolds the project using the selected Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite stack. | Evidence: independent candidate verification",
+      "Approved criterion 7824fbee498c1e8b5613d877132d23be27187f93ac4db1639647b7144ae88c0f [roadmap-epic-1.story-2]: npm install restores dependencies from the committed package-lock.json, and the lockfile is included in the delivered setup. | Evidence: independent candidate verification",
+      "Approved criterion e90e2e403a389ef7aedd346a588a59358ad523eef27e690eb84a65561dc691d0 [roadmap-epic-1.story-2]: npm run build and npm run preview succeed. | Evidence: independent candidate verification",
+      "Approved criterion 29009bdab6b800dcbbfe5e2a787191b2e2bedb4e1101326fe1a3bf5bbd65a9c5 [roadmap-epic-1.story-2]: npm run dev launches the local URL and the page loads in Chromium. | Evidence: live browser interaction on the candidate",
+      "Approved criterion 86b08afcdaa6d5db07583992138827ea4d39762f298a81ae47946cdea0c0255b [roadmap-epic-1.story-2]: The recorded setup evidence states the runtime, the build output directory, and the launch method used. | Evidence: live browser interaction on the candidate",
+      "Approved criterion bea1366db216c9ae48f7ac3704ee61a26d580f4203d8e90e01db8bb867c487b4 [roadmap-epic-1.story-2]: From a clean checkout, npm create vite@latest neon-breaker -- --template vanilla-ts, npm install restoring dependencies from package-lock.json, npm run build and npm run preview succeed, and npm run dev launches the local URL in Chromium; the runtime, output directory and launch method are recorded. | Evidence: live browser interaction on the candidate",
+      "Approved criterion 2b19bfa7878a5c12278cafb3650343289e429ed22e781f771ccfdcc42491f418 [roadmap-epic-1.story-2.task-1]: The minimal static-shell entry point loads in Chromium with no external art or audio assets and no runtime dependencies, providing the single common launch entry point for later slices. | Evidence: live browser interaction on the candidate",
+      "Approved criterion 945c55259139d48dfdb040b4dae8ec4d371d66cc8a6db1eee3f495693d06e918 [roadmap-epic-1.story-2.task-1]: From a clean checkout, launch the entry point delivered by this ticket and verify its stated acceptance checks. Commit package-lock.json and verify a clean dependency restore. | Evidence: independent candidate verification"
+    ],
+    "requirements": [
+      "Outcome: Deliver the first independently runnable neon-breaker setup in repository 30000000-0000-4000-8000-000000000003 on the assignment's authorized branch, using Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite with a committed package-lock.json and no runtime dependencies. Out of scope: gameplay, physics, audio, power-ups, effects, accessibility behavior, and any claim of CEO, hiring, production or release approval.\nContext: Consume roadmap-epic-1.story-1.task-1, whose feasibility evidence selected this stack and recorded no runtime dependencies; this task emits the single common entry point (index.html loading src/main.ts) that later slices consume, and it consumes no sibling runtime output. No existing source files or symbols are assumed; the repository is expected to be a clean checkout, so every path below is a proposed scaffold or created location.\nPlanned edits: SETUP.md, index.html, package-lock.json, package.json, scripts/verify-setup.mjs, src/main.ts, src/style.css\nPseudocode: 1) From a clean checkout run npm create vite@latest neon-breaker -- --template vanilla-ts. 2) Reduce src/main.ts and src/style.css to a minimal static shell with no external art or audio assets, and add scripts/verify-setup.mjs asserting the dev/build/preview scripts, empty runtime dependencies, committed lockfile, and shell entry wiring. 3) Run npm install to restore from and commit package-lock.json. 4) Run npm run build, then node scripts/verify-setup.mjs, then npm run preview and npm run dev, loading the printed local URL in Chromium. 5) Record the actual Node/npm versions, the dist/ build output directory and the npm run dev launch method in SETUP.md.\nAssumptions: The roadmap-epic-1.story-1.task-1 feasibility evidence remains current, and Node, npm and Chromium are available. If the scaffold adds runtime dependencies or external assets, omits required scripts, or a clean restore fails, pause and request a revision in comments instead of adding gameplay or waiving a check.\nVerification: From a clean checkout of the delivered branch run npm install, npm run build, node scripts/verify-setup.mjs, npm run preview, and npm run dev, loading the printed local URL in Chromium to confirm the static shell loads with no external art or audio assets and no runtime dependencies. Confirm package-lock.json is committed and SETUP.md states the actual runtime, the dist/ output directory and the launch method used."
+    ],
+    "verifications": [
+      {
+        "kind": "browser-smoke",
+        "requireWebGl": false,
+        "requireCanvas": false,
+        "viewportWidths": [],
+        "requiredSurfaces": [
+          "source"
+        ]
+      },
+      {
+        "kind": "browser-interaction",
+        "requireWebGl": false,
+        "requireCanvas": false,
+        "viewportWidths": [],
+        "criterionIndexes": [
+          3,
+          4,
+          5,
+          6
+        ]
+      }
+    ]
+  },
+  "report": {
+    "Passed": false,
+    "Summary": "No product defect found. Six criteria are supported by executed evidence: clean scaffold matches the Vite/TypeScript stack; clean install left package-lock.json unchanged; build and preview succeed; dev serves HTTP 200 and loads in Chromium per the supplied independent Vite-launch receipt for this exact commit (Chromium 151.0.7922.34, dev HTTP 200, rendered, ViteClient true) corroborated by local dev curl; SETUP.md records Node v24.15.0/npm 11.12.1, dist/ and npm run dev (verify-setup passed); and the built static shell loads in Chromium (test_web_build 1280, scenario 8/8, independent interaction: ready, pixel [5,5,16,255], no media elements, no external requests, input persistence). Criteria 5 (combined journey) and 7 (clean-checkout launch journey) are unverifiable in this environment without stitching: no Chromium binary is available in the workspace VM and the browser tools route only the extracted built origin, so a single ordered run through scaffold, lockfile install, build, preview, dev-in-Chromium and recorded evidence cannot be observed here, and the behavioral budget is spent. These are tooling/environment gaps, not candidate defects; do not accept on stitched built-dist plus curl plus receipt evidence.",
+    "Criteria": [
+      {
+        "Evidence": "Single-run journey scaffolded neon-breaker-journey in /tmp with dev=vite, build='tsc && vite build', preview='vite preview'; candidate index.html loads /src/main.ts and src/main.ts uses Canvas 2D getContext('2d'), confirmed by verify-setup passing.",
+        "Criterion": "From a clean checkout, npm create vite@latest neon-breaker -- --template vanilla-ts scaffolds the project using the selected Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite stack.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "package-lock.json present in snapshot; in the single-run journey after rm -rf node_modules dist, npm install succeeded and sha256sum -c reported 'package-lock.json: OK'; verify-setup lockfile checks passed.",
+        "Criterion": "npm install restores dependencies from the committed package-lock.json, and the lockfile is included in the delivered setup.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "Single-run journey: npm run build emitted dist/index.html (0.55 kB) and assets, DIST_INDEX_OK; npm run preview on 4175 printed Local http://localhost:4175/ and curl returned HTTP 200.",
+        "Criterion": "npm run build and npm run preview succeed.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "Supplied independent Vite-launch receipt for this exact commit: npm run dev -> Chromium http://127.0.0.1:44565/ HTTP 200, rendered true, ViteClient true, errors [], Chromium 151.0.7922.34. Single-run journey corroborated dev serve: Local http://localhost:5175/, dev HTTP 200, /src/main.ts HTTP 200.",
+        "Criterion": "npm run dev launches the local URL and the page loads in Chromium.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "SETUP.md states Node v24.15.0, npm 11.12.1, Chromium 151.0.7922.34, 'Build output directory: dist/', and 'Launch method used: npm run dev'; node scripts/verify-setup.mjs passed, asserting SETUP.md contains the actual node/npm versions, dist/ and npm run dev.",
+        "Criterion": "The recorded setup evidence states the runtime, the build output directory, and the launch method used.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "Terminal legs in one ordered command passed (scaffold, install lockfile OK, build, verify-setup, preview HTTP 200, dev HTTP 200 with /src/main.ts HTTP 200) and a separate supplied receipt shows dev in Chromium HTTP 200 rendered; but no single run covers all transitions in order, so this combined criterion is not marked satisfied.",
+        "Criterion": "From a clean checkout, npm create vite@latest neon-breaker -- --template vanilla-ts, npm install restoring dependencies from package-lock.json, npm run build and npm run preview succeed, and npm run dev launches the local URL in Chromium; the runtime, output directory and launch method are recorded.",
+        "Satisfied": false,
+        "Unverifiable": true,
+        "MissingEvidence": "Unavailable environment: no Chromium binary in the workspace VM and browser tools route only the extracted built origin (behavioral budget spent), so one single ordered run through scaffold, lockfile install, build, preview, dev-in-Chromium and recorded runtime/output/launch evidence cannot be observed here. Terminal legs passed in one curl-only journey and dev-in-Chromium was observed only in a separate supplied receipt plus separate built-dist Chromium runs; stitching those does not complete the combined journey."
+      },
+      {
+        "Evidence": "test_web_build passed at 1280 with canvas true; scenario contract 8/8; independent interaction: ready=true, 960x540, pixel [5,5,16,255], status 'neon-breaker — static shell ready', mediaElements=0, externalRequests=[], same-origin resources only; package.json/verify-setup confirm no runtime dependencies and single index.html -> src/main.ts entry.",
+        "Criterion": "The minimal static-shell entry point loads in Chromium with no external art or audio assets and no runtime dependencies, providing the single common launch entry point for later slices.",
+        "Satisfied": true,
+        "Unverifiable": false,
+        "MissingEvidence": null
+      },
+      {
+        "Evidence": "Clean restore, build, verify-setup and preview/dev HTTP 200 passed in one ordered terminal command, and the built entry separately verified ready/drawn with no external assets in Chromium, but no single criterion-linked run covers clean checkout launch plus all stated checks, so this is not marked satisfied.",
+        "Criterion": "From a clean checkout, launch the entry point delivered by this ticket and verify its stated acceptance checks. Commit package-lock.json and verify a clean dependency restore.",
+        "Satisfied": false,
+        "Unverifiable": true,
+        "MissingEvidence": "Unavailable environment: no Chromium binary in the workspace VM and browser tools route only the extracted built origin (behavioral budget spent), so an independent criterion-linked journey in one run from clean checkout through launch and stated acceptance checks cannot be observed here. The ordered terminal journey (scaffold, clean install with lockfile unchanged, build, verify-setup, preview/dev HTTP 200) was curl-only for launch, and Chromium launch verification was a separate built-dist run."
+      }
+    ],
+    "Findings": [],
+    "Validations": [
+      {
+        "Command": "Single-run ordered terminal journey: rm -rf node_modules dist; (cd /tmp && npm create vite@latest neon-breaker-journey -- --template vanilla-ts); npm install; npm run build; node scripts/verify-setup.mjs; npm run preview -- --port 4175; npm run dev -- --port 5175",
+        "ExitCode": 0,
+        "Succeeded": true,
+        "DiagnosticExcerpt": "scaffold Done. \"dev\": \"vite\", \"build\": \"tsc && vite build\", \"preview\": \"vite preview\"\nfound 0 vulnerabilities\npackage-lock.json: OK\ndist/index.html 0.55 kB; dist/assets/index-Cop2Ww7i.js 3.36 kB; built in 37ms\nDIST_INDEX_OK\nverify-setup passed: scripts, empty runtime dependencies, lockfile, shell wiring, and SETUP.md evidence are consistent.\npreview HTTP:200 Local: http://localhost:4175/\ndev HTTP:200 main HTTP:200 VITE v8.4.6 ready in 87 ms Local: http://localhost:5175/\nSINGLE_RUN_JOURNEY_DONE"
+      },
+      {
+        "Command": "test_web_build buildDirectory=dist viewportWidths=[1280] requireWebGl=false",
+        "ExitCode": 0,
+        "Succeeded": true,
+        "DiagnosticExcerpt": "{\"requestId\":\"20000000-0000-4000-8000-000000000002\",\"sourceCommitSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"buildSha256\":\"1a195447b9a0a8ad891c3d12cdf6231ffd35ac1140e27be05082178063851e47\",\"browserVersion\":\"151.0.7922.34\",\"passed\":true,\"viewports\":[{\"width\":1280,\"height\":720,\"passed\":true,\"canvas\":true,\"webGl\":false,\"errors\":[]}]}"
+      },
+      {
+        "Command": "run_scenario_contract",
+        "ExitCode": 0,
+        "Succeeded": true,
+        "DiagnosticExcerpt": "Every scenario check passed. [shell-load] 8/8 checks passed, 3 events. criterion 3: 4 of 4 scenario checks passed. criterion 6: 4 of 4 scenario checks passed. requestId 20000000-0000-4000-8000-000000000002, buildSha256 1a195447b9a0a8ad891c3d12cdf6231ffd35ac1140e27be05082178063851e47, passed:true, errors:[]"
+      },
+      {
+        "Command": "test_web_interactions qa/browser-415827404d50f33b571959e1b76b8be3a106e806a2b18ac169bfc5d25e04d01c.cjs",
+        "ExitCode": 0,
+        "Succeeded": true,
+        "DiagnosticExcerpt": "requestId 20000000-0000-4000-8000-000000000002, passed:true, errors:[]; criterion 6 ready=true title=neon-breaker size=960x540 pixel=[5,5,16,255] mediaElements=0 externalRequests=[]; criterion 3 after input ready=true pixel=[5,5,16,255]; criterion 4 observed launch matches SETUP.md recorded shell description"
+      },
+      {
+        "Command": "Independent Vite-launch receipt supplied for this exact commit (scaffold in separate directory, install --ignore-scripts, build, preview, dev in Chromium)",
+        "ExitCode": 0,
+        "Succeeded": true,
+        "DiagnosticExcerpt": "requestId 10000000-0000-4000-8000-000000000001, browserVersion 151.0.7922.34, node v24.15.0, steps: npm create vite@latest neon-breaker -- --template vanilla-ts; npm install --ignore-scripts (unchanged package-lock.json); npm run build -> dist/index.html; npm run preview http://127.0.0.1:41285/ HTTP 200; npm run dev -> Chromium http://127.0.0.1:44565/ HTTP 200, rendered:true, viteClient:true, errors:[], passed:true"
+      }
+    ],
+    "SourceCommitSha": "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  },
+  "receipt": "Independent Vite launch in this QA attempt. One continuous run on the clean candidate, scaffolding (if required) in separate scratch space. Use these observations for the development URL. Assess the remaining obligations independently. {\"RequestId\":\"10000000-0000-4000-8000-000000000001\",\"SourceCommitSha\":\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\",\"SourceSha256\":\"66468139b40eb169c0000dfb296e0e24e6d76dc992027af898abec8e30a7f408\",\"BrowserVersion\":\"151.0.7922.34\",\"Node\":\"v24.15.0\",\"Steps\":[\"npm create vite@latest neon-breaker -- --template vanilla-ts (separate empty directory)\",\"npm install --ignore-scripts (clean source, unchanged package-lock.json)\",\"npm run build -\\u003E dist/index.html\",\"npm run preview http://127.0.0.1:41285/ HTTP 200\",\"npm run dev -\\u003E Chromium http://127.0.0.1:44565/ HTTP 200\"],\"Url\":\"http://127.0.0.1:44565/\",\"Status\":200,\"Rendered\":true,\"ViteClient\":true,\"Errors\":[],\"Passed\":true}"
+}

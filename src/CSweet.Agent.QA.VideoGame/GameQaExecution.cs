@@ -85,7 +85,7 @@ public sealed partial class SpecialistAgent
             if (interactions.Pending) return AgentWorkResult.Success(interactions.WaitOutcome());
             var launch = await ViteLaunch.ObserveAsync(assignment, input.Planning!, prepared, journal, context, runLocalBrowser, token);
             string BrowserEvidence() => browser.Evidence + "\n" + interactions.Evidence + "\n" + launch.Observation;
-            IReadOnlySet<int> Measured() => interactions.SatisfiedCriteria.Concat(launch.Passed ? launch.Criteria : []).ToHashSet();
+            IReadOnlySet<int> Measured() => interactions.SatisfiedCriteria.Concat(launch.DevelopmentMeasurements(input.Planning!.AcceptanceCriteria)).ToHashSet();
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
                 throw new InvalidOperationException("The retained report conflicts with the observed browser failure.");
@@ -126,7 +126,8 @@ public sealed partial class SpecialistAgent
                     BrowserAcceptance.ValidateInteractions(report, policy, Measured());
                     await journal.AuditPassAsync(client, report, launch.Include(interactions.IndependentRuns), BrowserEvidence(), ct);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
-                }, ValidateBrowserResult, recorder);
+                }, ValidateBrowserResult, recorder, !launch.Passed || assignment.Verification != null ? null :
+                    (report, ct) => launch.ReassessAsync(report, input.Planning, client, journal, ct));
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, QualityEvidenceReview.Guidance + (assignment.QualityDeployment == null ? "" : DeliveryInstructions.Review),
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
@@ -261,7 +262,7 @@ public sealed partial class SpecialistAgent
                             [new WorkExecutionEvidence("commit", "Independently tested source", prepared.Commit), .. browser.ExecutionEvidence], []);
                     if (launch.Criteria.Length > 0)
                         completedOutcome = completedOutcome with { Evidence = [.. completedOutcome.Evidence,
-                            new("qa-development-launch", "vite-dev-chromium-v1", GameQaExecution.Excerpt(launch.Observation, 1800))] };
+                            new("qa-development-launch", "vite-clean-checkout-v2", launch.Receipt())] };
                     var saved = await new RevisionSafeProjectState(context.Platform).MergeAsync<GameQaReceipt>(stateKey,
                         "video-game.qa-code-receipt.v1", 1, current => current ?? new(completedOutcome, PendingComment: comment),
                         new Dictionary<string, string>(), $"{stateKey}:validated", token);
