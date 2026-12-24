@@ -69,6 +69,27 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
 
     internal bool IsOriginalFile(string relative) => hashes.Keys.Any(path =>
         string.Equals(path.Replace('\\','/'),relative.Replace('\\','/'),StringComparison.OrdinalIgnoreCase));
+    internal async Task<byte[]> ArchiveSourceAsync(CancellationToken ct)
+    {
+        // Never carry shell-generated output, test drafts or installed modules into a clean launch.
+        await GameQaWorkspace.VerifySourceUnchangedAsync(Path, hashes, ct);
+        using var buffer = new MemoryStream();
+        using (var zip = new System.IO.Compression.ZipArchive(buffer, System.IO.Compression.ZipArchiveMode.Create, true))
+        {
+            foreach (var (relative, digest) in hashes.OrderBy(x => x.Key, StringComparer.Ordinal))
+            {
+                if (relative.Split('/', '\\').Any(p => p is "node_modules" or "dist"))
+                    throw new InvalidOperationException("Clean Vite launch requires source without tracked dependencies or dist output.");
+                var bytes = await File.ReadAllBytesAsync(System.IO.Path.Combine(Path, relative), ct);
+                if (!string.Equals(Convert.ToHexString(SHA256.HashData(bytes)), digest, StringComparison.OrdinalIgnoreCase))
+                    throw new InvalidOperationException("The source changed during launch preparation.");
+                var entry = zip.CreateEntry(relative.Replace('\\','/'));
+                await using var output = entry.Open();
+                await output.WriteAsync(bytes, ct);
+            }
+        }
+        return buffer.ToArray();
+    }
     internal async Task VerifyAsync(WorkExecutionAssignment assignment, AgentRuntimeContext context, CancellationToken ct)
     {
         await GameQaWorkspace.VerifySourceUnchangedAsync(Path, hashes, ct);

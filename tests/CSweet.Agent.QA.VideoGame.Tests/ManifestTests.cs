@@ -37,7 +37,7 @@ public sealed class ManifestTests
         Assert.DoesNotContain(GitWorkspaceCapabilities.Publish, required);
         Assert.DoesNotContain(GitMergeCapabilities.Authorize, required);
         Assert.Equal(agent.AgentId, manifest.Id);
-        Assert.Equal("5.13.2", agent.Version);
+        Assert.Equal("5.14.0", agent.Version);
         Assert.Equal(agent.Version, manifest.Version);
         Assert.Contains(agent.PrimaryCapability, manifest.Capabilities);
         Assert.Empty(VideoGameSpecialistConformance.ValidateManifest(

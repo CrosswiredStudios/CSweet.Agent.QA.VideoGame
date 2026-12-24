@@ -83,6 +83,9 @@ public sealed partial class SpecialistAgent
             var interactions = new GameQaInteractionTesting(assignment, prepared, journal, browser, context, policy);
             await interactions.ResumeAsync(token);
             if (interactions.Pending) return AgentWorkResult.Success(interactions.WaitOutcome());
+            var launch = await ViteLaunch.ObserveAsync(assignment, input.Planning!, prepared, journal, context, runLocalBrowser, token);
+            string BrowserEvidence() => browser.Evidence + "\n" + interactions.Evidence + "\n" + launch.Observation;
+            IReadOnlySet<int> Measured() => interactions.SatisfiedCriteria.Concat(launch.Passed ? launch.Criteria : []).ToHashSet();
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
                 throw new InvalidOperationException("The retained report conflicts with the observed browser failure.");
@@ -93,7 +96,7 @@ public sealed partial class SpecialistAgent
                     using var auditClient = context.CreateChatClient(new AgentLlmSelection(
                         Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an approved QA provider."),
                         Settings.GetString("llmModel")));
-                    await journal.AuditPassAsync(auditClient, savedReport, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, token);
+                    await journal.AuditPassAsync(auditClient, savedReport, launch.Include(interactions.IndependentRuns), BrowserEvidence(), token);
                 }
                 return await FinishReportAsync(savedReport);
             }
@@ -120,8 +123,8 @@ public sealed partial class SpecialistAgent
                     if (browser.Unavailable is not null) throw new InvalidOperationException("Browser compute is unavailable; finish this turn without a verdict. QA resumes automatically when compute is ready.");
                     interactions.ValidateScenarioEvidence(report);
                     BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
-                    BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
-                    await journal.AuditPassAsync(client, report, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, ct);
+                    BrowserAcceptance.ValidateInteractions(report, policy, Measured());
+                    await journal.AuditPassAsync(client, report, launch.Include(interactions.IndependentRuns), BrowserEvidence(), ct);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
                 }, ValidateBrowserResult, recorder);
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, QualityEvidenceReview.Guidance + (assignment.QualityDeployment == null ? "" : DeliveryInstructions.Review),
@@ -151,6 +154,7 @@ public sealed partial class SpecialistAgent
                         "Use independent browser measurements on this checkout. Distinguish before, triggering event and after-reset values, and measure visible changes after drawing independently of internal events. Test the failure boundary. Report any unobservable transition and the exact missing instrumentation. No merge or final QA verdict is granted.\n" : "") +
                     BrowserAcceptance.Handoff(prepared.Commit, assignment.Candidate?.Repositories.SingleOrDefault()?.TargetBranch ?? delivery.BaseBranch) + "\n" +
                     BrowserAcceptance.Note(input.Planning!) + "\n" +
+                    launch.Observation + "\n" +
                     (assignment.QualityDeployment != null ? DeliveryInstructions.Review + " Supply site to test_web_build.\n" : browser.UsesSeparateCompute ? "Approved planning requires separate browser compute.\n" : "The browser tools run in this QA VM. If you resumed into a fresh VM, rebuild the exact pinned candidate output before adding further checks.\n") +
                     BrowserAcceptance.InteractionNote(input.Planning!, currentItem.TypeKey, policy, interactions.RunsUsed) + "\n" +
                     GameQaEngineNotes.For(input.Planning!) + await workingNote.PromptAsync(token) + "\n" +
@@ -203,16 +207,17 @@ public sealed partial class SpecialistAgent
                     (recorder?.Record is { } record ? record.Stdout + "\n" : "") +
                     JsonSerializer.Serialize(new { prepared.Commit, input.Planning }) + "\n" +
                     await journal.ReadReportEvidenceAsync(token) + "\n" + browser.Evidence + "\n" +
-                    interactions.Evidence + "\n" + GameQaFinalization.Assessment(response),
+                    interactions.Evidence + "\n" + launch.Observation + "\n" + GameQaFinalization.Assessment(response),
                     reportBudget, SpecialistAgent.ResolveOutputTokens(Settings), token);
             }
             var outcome = reportBudget.AcceptedReport ?? await GameQaReport.ReadAsync(path, token, reportBudget.LastRejection);
             if (reportBudget.AcceptedReport is null)
-                await journal.AuditPassAsync(client, outcome, interactions.IndependentRuns, browser.Evidence + "\n" + interactions.Evidence, token);
+                await journal.AuditPassAsync(client, outcome, launch.Include(interactions.IndependentRuns), BrowserEvidence(), token);
             return await FinishReportAsync(outcome!);
 
             void ValidateBrowserResult(GameQaOutcome report)
             {
+                launch.Validate(report, input.Planning!.AcceptanceCriteria);
                 if (!report.Passed) return;
                 if (recorder is { Attempted: true, Record: null })
                     throw new InvalidOperationException("No complete verification record was saved. Correct the runner invocation or report the missing evidence.");
@@ -226,7 +231,7 @@ public sealed partial class SpecialistAgent
                 ValidateBrowserResult(report);
                 interactions.ValidateScenarioEvidence(report);
                 BrowserAcceptance.Validate(input.Planning!, report, prepared.SourceIdentity, browser.CompletedBuild);
-                BrowserAcceptance.ValidateInteractions(report, policy, interactions.SatisfiedCriteria);
+                BrowserAcceptance.ValidateInteractions(report, policy, Measured());
                 GameQaExecution.ValidateCriterionCoverage(report, input.Planning!.AcceptanceCriteria);
                 await prepared.VerifyAsync(assignment, context, token);
                 var needsDecision = !browser.Failed && !interactions.Failed && GameQaExecution.RequiresDecision(report);
@@ -254,6 +259,9 @@ public sealed partial class SpecialistAgent
                         : new WorkExecutionOutcomeV1(assignment.StageExecutionId, assignment.AttemptId,
                             WorkExecutionDispositions.Completed, assignment.Verification is null ? verdict : ReviewVerification.Measured, comment.Body, reportOutput,
                             [new WorkExecutionEvidence("commit", "Independently tested source", prepared.Commit), .. browser.ExecutionEvidence], []);
+                    if (launch.Criteria.Length > 0)
+                        completedOutcome = completedOutcome with { Evidence = [.. completedOutcome.Evidence,
+                            new("qa-development-launch", "vite-dev-chromium-v1", GameQaExecution.Excerpt(launch.Observation, 1800))] };
                     var saved = await new RevisionSafeProjectState(context.Platform).MergeAsync<GameQaReceipt>(stateKey,
                         "video-game.qa-code-receipt.v1", 1, current => current ?? new(completedOutcome, PendingComment: comment),
                         new Dictionary<string, string>(), $"{stateKey}:validated", token);

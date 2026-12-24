@@ -8,7 +8,8 @@ using CSweet.WorkManagement.Contracts;
 namespace CSweet.Agent.QA.VideoGame;
 
 internal sealed record LocalBrowserRun(byte[] Build, Guid RequestId, string Commit, string BuildHash,
-    IReadOnlyList<int> Widths, bool RequireWebGl, string? Script = null, string? ScriptHash = null, int CriteriaCount = 0, string? ProbeWorkingDirectory = null);
+    IReadOnlyList<int> Widths, bool RequireWebGl, string? Script = null, string? ScriptHash = null, int CriteriaCount = 0,
+    string? ProbeWorkingDirectory = null, bool ViteLaunch = false, bool Scaffold = false);
 
 internal sealed record LocalBrowserResult(byte[] Evidence)
 {
@@ -33,7 +34,7 @@ internal static class LocalQaBrowser
         var temporary = Directory.CreateTempSubdirectory("csweet-qa-browser-");
         try
         {
-            var build = temporary.CreateSubdirectory("build").FullName;
+            var build = temporary.CreateSubdirectory(run.ViteLaunch ? "candidate" : "build").FullName;
             var evidence = temporary.CreateSubdirectory("evidence").FullName;
             var modules = temporary.CreateSubdirectory("node_modules").FullName;
             using (var archive = new ZipArchive(new MemoryStream(run.Build, writable: false), ZipArchiveMode.Read))
@@ -47,7 +48,14 @@ internal static class LocalQaBrowser
             await WriteRunnerAsync("qa-local-browser.cjs", token);
             await WriteRunnerAsync("qa-request-policy.cjs", token);
             var runner = "qa-local-browser.cjs";
-            if (run.Script is not null)
+            if (run.ViteLaunch)
+            {
+                if (run.Script is not null || run.ProbeWorkingDirectory is not null)
+                    throw new InvalidOperationException("Development launch uses only the fixed QA runner.");
+                runner = "qa-vite-launch.cjs";
+                await WriteRunnerAsync(runner, token);
+            }
+            else if (run.Script is not null)
             {
                 runner = "qa-interactions.cjs";
                 await WriteRunnerAsync(runner, token);
@@ -57,7 +65,7 @@ internal static class LocalQaBrowser
             var args = JsonSerializer.Serialize(new
             {
                 run.RequestId, sourceCommitSha = run.Commit, buildSha256 = run.BuildHash,
-                viewportWidths = run.Widths, run.RequireWebGl, scriptSha256 = run.ScriptHash, run.CriteriaCount
+                viewportWidths = run.Widths, run.RequireWebGl, scriptSha256 = run.ScriptHash, run.CriteriaCount, run.Scaffold
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             await RunAsync(temporary.FullName, runner, args, run.ProbeWorkingDirectory, token);
             using var packed = new MemoryStream();
@@ -137,7 +145,11 @@ internal static class LocalQaBrowser
         process.StartInfo.Environment["PLAYWRIGHT_BROWSERS_PATH"] = Path.Combine(ImageRoot, "browsers");
         process.StartInfo.Environment["CSWEET_QA_LOCAL_BROWSER"] = "1";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        deadline.CancelAfter(TimeSpan.FromSeconds(45));
+        var timeout = runner == "qa-vite-launch.cjs" ? 180 : 45;
+        if (runner == "qa-vite-launch.cjs")
+            foreach (var key in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
+                if (Environment.GetEnvironmentVariable(key) is { } value) process.StartInfo.Environment[key] = value;
+        deadline.CancelAfter(TimeSpan.FromSeconds(timeout));
         process.Start();
         var stderr = DrainAsync(process.StandardError, deadline.Token);
         var stdout = DrainAsync(process.StandardOutput, deadline.Token);
@@ -152,7 +164,7 @@ internal static class LocalQaBrowser
             await process.WaitForExitAsync(CancellationToken.None);
             await ((Task)Task.WhenAll(stderr, stdout)).ConfigureAwait(ConfigureAwaitOptions.SuppressThrowing);
             token.ThrowIfCancellationRequested();
-            throw new InvalidOperationException("Chromium did not finish in the assigned QA VM within 45 seconds.");
+            throw new InvalidOperationException($"Chromium did not finish in the assigned QA VM within {timeout} seconds.");
         }
         if (process.ExitCode != 0)
             throw new InvalidOperationException($"Chromium could not complete in the assigned QA VM: {await stderr}");
