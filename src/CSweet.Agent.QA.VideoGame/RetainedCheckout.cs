@@ -54,9 +54,29 @@ internal static class RetainedCheckout
         return result;
     }
 
+    private sealed record Earlier(Guid ExecutionId, WorkDeliveryCandidate Candidate, string Report);
+
+    private static bool Complete(ViteLaunch launch, WorkDeliveryCandidate candidate, string expectedLock, WorkItemPlanningSpecification plan)
+    {
+        var commit = candidate.Repositories.Single().CandidateCommitSha;
+        if (!launch.Passed || launch.Measurement is not { } run || run.SourceCommitSha != commit ||
+            run.LockSha256 != expectedLock || run.RestoredLockSha256 != expectedLock ||
+            string.IsNullOrWhiteSpace(run.ProjectDirectory) || run.VerifiedSourceFiles <= 0 ||
+            run.CandidateDigest != candidate.Digest || run.Outputs is not { Length: 5 } outputs ||
+            plan.Verifications?.Any(v => v.RequireCanvas) == true && run.VisibleCanvases is not > 0 ||
+            outputs.Any(string.IsNullOrWhiteSpace) || run.Errors.Length != 0 || run.Steps.Length != 5) return false;
+        return run.RequestId != Guid.Empty;
+    }
+
+    private static GitValidationResult Validation(ViteLaunch.Report run, bool identify) =>
+        new("node qa-vite-launch.cjs", true, 0,
+            (identify ? $"{run.RequestId:D} {run.SourceCommitSha} {run.CandidateDigest}\n" : "") +
+            string.Join("\n", run.Steps.Zip(run.Outputs!, (step, output) => $"{step}\n{output}" +
+                (step.StartsWith("npm run build", StringComparison.Ordinal) && run.SetupCheck != null ? "\n" + run.SetupCheck : ""))));
+
     internal static async Task<AgentWorkResult> RunAsync(WorkExecutionAssignment a, WorkItemPlanningSpecification plan,
         GameQaInputWorkspace source, GameQaJournal journal, AgentRuntimeContext context,
-        Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>> runner, IChatClient client, CancellationToken token)
+        Func<LocalBrowserRun, CancellationToken, Task<LocalBrowserResult>> runner, IChatClient client, CancellationToken token, WorkItemDeliverySpecification? delivery = null)
     {
         using var owned = client;
         var inventory = a.Evidence.Single(e => e.Kind == "correction.inventory.v1");
@@ -69,18 +89,42 @@ internal static class RetainedCheckout
                 v.RequiredSurfaces?.Any(surface => surface != "source") == true ||
                 v.Kind is not (WorkItemVerificationKinds.BrowserSmoke or WorkItemVerificationKinds.BrowserInteraction)) == true)
             throw new InvalidOperationException("The assigned verification surfaces require more than a local checkout.");
+        ViteLaunch? first = null;
+        var measurements = a.Evidence;
+        if (a.Evidence.SingleOrDefault(e => e.Kind == "correction.checkout.v1") is { } entry)
+        {
+            if (delivery == null || a.Scope != WorkExecutionScopes.Task ||
+                a.Evidence.Any(e => e.Kind == "correction.prior-verification.v1") ||
+                JsonSerializer.Deserialize<Earlier>(entry.Value, JsonSerializerOptions.Web) is not { } prior ||
+                prior.ExecutionId != a.StageExecutionId || prior.Candidate.Digest == candidate.Digest ||
+                prior.Candidate.Repositories is not [var repo] || repo.RepositoryId != delivery.RepositoryId ||
+                repo.CandidateCommitSha == commit)
+                throw new InvalidOperationException("The additional independent checkout is ambiguous or outside this assignment.");
+            var earlier = a with { ExecutionId = prior.ExecutionId, Candidate = prior.Candidate,
+                Evidence = [new("correction.inventory.v1", entry.Name, prior.Report)] };
+            await using var previousSource = await GameQaInputWorkspace.PrepareAsync(earlier, delivery, context, token);
+            var previousJournal = new GameQaJournal(earlier, a.Input.Deserialize<WorkExecutionInputV1>(JsonSerializerOptions.Web)!,
+                previousSource.SourceIdentity, context.Platform);
+            first = await ViteLaunch.ObserveAsync(earlier, plan, previousSource, previousJournal, context, runner, token);
+            if (!Complete(first, prior.Candidate, entry.Name, plan) || first.Measurement is not { } fresh)
+                throw new InvalidOperationException("A fresh checkout of the earlier original is required. " +
+                    GameQaExecution.Excerpt(first.Observation, 600));
+            measurements = [new("correction.prior-verification.v1", prior.Candidate.Digest, JsonSerializer.Serialize(new {
+                commit = fresh.SourceCommitSha, digest = fresh.CandidateDigest, measurement = first.Receipt(),
+                validations = new[] { Validation(fresh, true) }, inventory = prior.Report,
+                fresh.SetupCheck, fresh.TypeScriptBrowserCheck, fresh.BrowserWebAudioAvailable
+            }, JsonSerializerOptions.Web))];
+        }
+        var previous = PriorRuns(plan.AcceptanceCriteria, measurements, commit, candidate.Digest);
+        if (first != null && previous.Count == 0)
+            throw new InvalidOperationException("The earlier checkout is not bound to any assigned criterion.");
         var launch = await ViteLaunch.ObserveAsync(a, plan, source, journal, context, runner, token);
-        if (!launch.Passed || launch.Measurement is not { } run || run.SourceCommitSha != commit ||
-            run.LockSha256 != inventory.Name || run.RestoredLockSha256 != inventory.Name ||
-            string.IsNullOrWhiteSpace(run.ProjectDirectory) || run.VerifiedSourceFiles <= 0 ||
-            run.CandidateDigest != candidate.Digest || run.Outputs is not { Length: 5 } outputs ||
-            plan.Verifications?.Any(v => v.RequireCanvas) == true && run.VisibleCanvases is not > 0 ||
-            outputs.Any(string.IsNullOrWhiteSpace) || run.Errors.Length != 0 || run.Steps.Length != 5)
+        if (!Complete(launch, candidate, inventory.Name, plan) || launch.Measurement is not { } run ||
+            first?.Measurement?.RequestId == run.RequestId)
             return AgentWorkResult.Success(new WorkExecutionOutcomeV1(a.StageExecutionId, a.AttemptId,
                 WorkExecutionDispositions.Blocked, "blocked", "An independent complete checkout matching the verified lock is required. " +
                 GameQaExecution.Excerpt(launch.Observation, 800), JsonSerializer.SerializeToElement(new { }),
                 [new("commit", "Assigned source", commit)], [WorkExecutionDiagnostics.DecisionRequired]));
-        var previous = PriorRuns(plan.AcceptanceCriteria, a.Evidence, commit, candidate.Digest);
         var observation = "Review the assigned increment. For a project scaffold, assess whether the selected " +
             "stack can be used from that checkout. A type check against the delivered configuration tests compiler " +
             "support. The browser probe tests runtime support. Neither demonstrates implemented behavior. Require " +
@@ -91,8 +135,10 @@ internal static class RetainedCheckout
             new(ChatRole.System, """
                 Evaluate the retained release against each assigned criterion in order. Use only the one fresh
                 ordered Chromium run for this candidate and the current platform records for software permissions.
-                An inherited criterion naming another exact commit and digest requires a separate accepted historical
+                An inherited criterion naming another exact commit and digest requires a separate verified
                 measurement matching BOTH. historicalMeasurements is keyed by zero-based criterion index.
+                When freshSequence is true, that earlier checkout ran first in this same assignment, followed by
+                the current checkout. Each has its own request ID, verified inventory, steps and outputs.
                 Cite that measurement only for that criterion. Never transfer a result
                 to another commit, substitute similarly named evidence, or infer missing permissions.
                 The runner scaffolds into an empty directory, materializes every hash-checked candidate file there, then
@@ -108,7 +154,7 @@ internal static class RetainedCheckout
                 {"checks":[{"supported":true,"evidence":"concise direct observations or missing proof"}]}.
                 """),
             new(ChatRole.User, JsonSerializer.Serialize(new { plan.AcceptanceCriteria, candidate.Digest, measurement = run,
-                verifiedInventory = inventory.Value, historicalMeasurements = previous }))
+                verifiedInventory = inventory.Value, freshSequence = first != null, historicalMeasurements = previous }))
         ], new AgentModelJsonRequest<Assessment>("retained checkout assessment") {
             Schema = AgentModelJson.SchemaFor<Assessment>(), CorrectionLimit = 1,
             Normalize = v => v.Checks?.Length == plan.AcceptanceCriteria.Count &&
@@ -122,9 +168,13 @@ internal static class RetainedCheckout
             (run.TypeScriptBrowserCheck == null ? "" : $" {run.TypeScriptBrowserCheck}") +
             (run.BrowserWebAudioAvailable is bool available ? $" Browser Web Audio API available: {available} (capability probe only)." : "");
         var passed = assessment.Checks.All(c => c.Supported);
-        var report = new GameQaOutcome(commit, summary, passed, [new GitValidationResult("node qa-vite-launch.cjs", true, 0,
-            string.Join("\n", run.Steps.Zip(outputs, (step, output) => $"{step}\n{output}" +
-                (step.StartsWith("npm run build", StringComparison.Ordinal) && run.SetupCheck != null ? "\n" + run.SetupCheck : ""))))], [])
+        GitValidationResult[] validations = [Validation(run, first != null)];
+        if (first?.Measurement is { } initial)
+        {
+            validations = [Validation(initial, true), .. validations];
+            summary += $" Earlier independent checkout {initial.RequestId:D} on {initial.SourceCommitSha}, release {initial.CandidateDigest} ran first.";
+        }
+        var report = new GameQaOutcome(commit, summary, passed, validations, [])
         {
             Criteria = assessment.Checks.Select((c, i) => new GameQaCriterion(plan.AcceptanceCriteria[i], c.Supported,
                 c.Evidence, !c.Supported, c.Supported ? null : c.Evidence)).ToArray()
@@ -156,6 +206,7 @@ internal static class RetainedCheckout
             "passed", summary, JsonSerializer.SerializeToElement(report, JsonSerializerOptions.Web), [
                 new("commit", "Independently tested source", commit),
                 new("retained-verification.v1", run.LockSha256, candidate.Digest),
+                .. first == null ? Array.Empty<WorkExecutionEvidence>() : [new("qa-prior-launch", "vite-clean-checkout-v2", first.Receipt())],
                 new("qa-development-launch", "vite-clean-checkout-v2", launch.Receipt())], [])
             : GameQaExecution.DecisionOutcome(a, report);
         var saved = await new RevisionSafeProjectState(context.Platform).MergeAsync<GameQaReceipt>(key,

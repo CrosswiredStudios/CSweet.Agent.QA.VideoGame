@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.18.0](releases/5.18.0.md) · QA can run two original commits in order under one active correction assignment. Each gets a fresh checkout, its own command outputs and a separate Chromium receipt.
+
 [Version 5.17.0](releases/5.17.0.md) · QA checks historical obligations against their own commits and runs fresh Chromium checks for the current correction and release.
 
 [Version 5.15.0](releases/5.15.0.md) · The `vite-clean-checkout-v2` check records the full ordered checkout and Chromium launch under one request, including the shell and lockfile observations.
