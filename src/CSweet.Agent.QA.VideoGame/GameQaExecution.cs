@@ -70,6 +70,9 @@ public sealed partial class SpecialistAgent
             };
             var path = prepared.Path;
             var journal = new GameQaJournal(assignment, input, prepared.SourceIdentity, context.Platform);
+            if (RetainedCheckout.Supports(assignment, delivery))
+                return await RetainedCheckout.RunAsync(assignment, input.Planning!, prepared, journal, context, runLocalBrowser,
+                    context.CreateChatClient(new AgentLlmSelection(Settings.GetGuid("llmProviderId")!.Value, Settings.GetString("llmModel"))), token);
             var recorder = standalone && delivery.DeliveryKind == "Artifact"
                 ? new VerificationRecorder(journal, assignment.AttemptId, context.Platform) : null;
             if (recorder is not null) await recorder.RestoreAsync(token);

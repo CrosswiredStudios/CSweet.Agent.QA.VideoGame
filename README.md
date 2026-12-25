@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.16.0](releases/5.16.0.md) · QA can independently verify an unchanged candidate. The Vite runner opens both preview and development in Chromium.
+
 [Version 5.15.0](releases/5.15.0.md) · The `vite-clean-checkout-v2` check records the full ordered checkout and Chromium launch under one request, including the shell and lockfile observations.
 
 [Version 5.14.0](releases/5.14.0.md) · For local Vite projects that require Chromium on the development page, QA can run a clean launch on the assigned source. The `vite-dev-chromium-v1` specialization lets the project manager discover this check. Existing smoke and independent verification requirements still apply.

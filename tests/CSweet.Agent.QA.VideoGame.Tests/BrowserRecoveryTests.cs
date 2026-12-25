@@ -854,12 +854,12 @@ public sealed class BrowserRecoveryTests
                             [new("shell", true, "Static canvas visible", 6), new("entry", true, "Rendered page", 4)], [], "", 0);
                     if (run.ViteLaunch)
                         result = new ViteLaunch.Report(run.RequestId, commit, run.BuildHash, "151.0.7922.34", "v24.15.0",
-                            [$"npm create vite@latest {(finalLaunch ? "neon-breaker" : "fixture")} -- --template vanilla-ts (separate empty directory)",
-                             "npm install --ignore-scripts (clean source, unchanged package-lock.json)", "npm run build -> dist/index.html",
-                             "npm run preview http://127.0.0.1:49860/ HTTP 200", "npm run dev -> Chromium http://127.0.0.1:49861/ HTTP 200"],
+                            [$"npm create vite@latest {(finalLaunch ? "neon-breaker" : "fixture")} -- --template vanilla-ts (fresh project directory)",
+                             "npm install (lifecycle scripts disabled, unchanged package-lock.json)", "npm run build -> dist/index.html",
+                             "npm run preview -> Chromium http://127.0.0.1:49860/ HTTP 200", "npm run dev -> Chromium http://127.0.0.1:49861/ HTTP 200"],
                             "http://127.0.0.1:49861/", 200, true,
                             scenario != "local-vite-static", [], true, "11.12.1", new('c',64), new('c',64), 0,
-                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0);
+                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0, "http://127.0.0.1:49860/", true);
                     if (probeRepair && run.Script?.Contains("offscreen target") == true)
                     {
                         var passed = run.Script.Contains("gl.FRAMEBUFFER_BINDING)") && !repairFails;

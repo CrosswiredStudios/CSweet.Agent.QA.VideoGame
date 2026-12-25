@@ -35,7 +35,7 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
                 result.Commit = site.Commit;
                 result.hashes = site.hashes;
             }
-            else if (delivery.DeliveryKind == "Artifact")
+            else if (delivery.DeliveryKind == "Artifact" || RetainedCheckout.Supports(assignment, delivery))
             {
                 var repository = assignment.Candidate!.Repositories.Single();
                 result.snapshot = await DeliveryCandidateWorkspace.MaterializeAsync(assignment, context, ct);
