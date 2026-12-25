@@ -22,6 +22,7 @@ public sealed class ManifestTests
 
         using var json = System.Text.Json.JsonDocument.Parse(await File.ReadAllTextAsync(path));
         var required = json.RootElement.GetProperty("requires").EnumerateArray().Select(x => x.GetProperty("name").GetString()).ToArray();
+        Assert.Contains(PlatformCapabilities.DecisionRead, required);
         Assert.Contains(GitWorkspaceCapabilities.Prepare, required);
         Assert.Contains("compute.provision.v1", required);
         Assert.Contains("compute.read.v1", required);
@@ -37,7 +38,7 @@ public sealed class ManifestTests
         Assert.DoesNotContain(GitWorkspaceCapabilities.Publish, required);
         Assert.DoesNotContain(GitMergeCapabilities.Authorize, required);
         Assert.Equal(agent.AgentId, manifest.Id);
-        Assert.Equal("5.18.0", agent.Version);
+        Assert.Equal("5.19.0", agent.Version);
         Assert.Equal(agent.Version, manifest.Version);
         Assert.Contains(agent.PrimaryCapability, manifest.Capabilities);
         Assert.Empty(VideoGameSpecialistConformance.ValidateManifest(

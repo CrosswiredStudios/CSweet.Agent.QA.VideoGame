@@ -37,8 +37,15 @@ public sealed partial class SpecialistAgent
         try
         {
             if (ArtifactDeliveryReview.Supports(assignment))
-                return await ArtifactDeliveryReview.ExecuteAsync(assignment, context, context.CreateChatClient(new AgentLlmSelection(
+            {
+                var proof = await PitchDecisionEvidence.VerifyAsync(assignment, context, token);
+                if (proof != null) assignment = assignment with { Evidence = [..assignment.Evidence, proof.Review] };
+                var review = await ArtifactDeliveryReview.ExecuteAsync(assignment, context, context.CreateChatClient(new AgentLlmSelection(
                     Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an approved QA provider."), Settings.GetString("llmModel"))), token);
+                if (proof == null || !review.Succeeded || review.Value is not { } payload) return review;
+                var verdict = payload.Deserialize<WorkExecutionOutcomeV1>(JsonSerializerOptions.Web)!;
+                return AgentWorkResult.Success(verdict with { Evidence = [..verdict.Evidence, proof.Receipt] });
+            }
             var input = SpecialistAssignmentValidator.Validate(assignment, RoleKey);
             var standalone = assignment.StageKey == "specialist-execution";
             if (standalone && !GameQaExecution.HasFinalizedDelivery(assignment.Item))

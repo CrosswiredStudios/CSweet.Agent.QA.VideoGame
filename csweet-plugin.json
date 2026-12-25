@@ -25,7 +25,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.18.0",
+  "version": "5.19.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"
@@ -413,6 +413,11 @@
       "name": "work.item.comment.delete.v1",
       "scope": "organization",
       "purpose": "Retract this agent's own comment while its activity history is retained."
+    },
+    {
+      "name": "platform.decision.read.v1",
+      "scope": "organization",
+      "purpose": "Independently check a returned owner decision against the assigned project and accepted revisions."
     },
     {
       "name": "platform.artifact.read.v1",
