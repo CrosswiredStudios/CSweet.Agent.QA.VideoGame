@@ -33,7 +33,8 @@ internal sealed record ViteLaunch(int[] Criteria, bool Passed, string Observatio
         string Node, string[] Steps, string Url, int Status, bool Rendered, bool ViteClient, string[] Errors, bool Passed,
         string Npm, string LockSha256, string RestoredLockSha256, int? RuntimeDependencies, string Setup,
         int? VisibleCanvases, int? MediaElements, int? MediaRequests, string? PreviewUrl = null, bool PreviewRendered = false,
-        string? CandidateDigest = null, string[]? Outputs = null, string? ProjectDirectory = null, int VerifiedSourceFiles = 0);
+        string? CandidateDigest = null, string[]? Outputs = null, string? ProjectDirectory = null, int VerifiedSourceFiles = 0,
+        bool? BrowserWebAudioAvailable = null, string? SetupCheck = null, string? TypeScriptBrowserCheck = null);
 
     internal static int[] LaunchCriteria(IReadOnlyList<string> criteria)
     {
@@ -60,14 +61,16 @@ internal sealed record ViteLaunch(int[] Criteria, bool Passed, string Observatio
 
         var scaffold = planning.AcceptanceCriteria.Any(c => c.Contains("npm create vite", StringComparison.OrdinalIgnoreCase) &&
             c.Contains("vanilla-ts", StringComparison.OrdinalIgnoreCase));
-        var key = AgentOperatingStateKey.Create("qa-vite-launch-v2", new { journal.Identity, assignment.StageExecutionId, assignment.AttemptId });
+        var verifySetup = scaffold && planning.Requirements.Concat(planning.AcceptanceCriteria).Any(text =>
+            text.Contains("node scripts/verify-setup.mjs", StringComparison.Ordinal));
+        var key = AgentOperatingStateKey.Create("qa-vite-launch-v4", new { journal.Identity, assignment.StageExecutionId, assignment.AttemptId, verifySetup });
         return await DurableWorkHandoff.GetOrCreateAsync(key, "qa.vite-launch.v2", async () =>
         {
             await source.VerifyAsync(assignment, context, ct);
             var zip = await source.ArchiveSourceAsync(ct);
             var hash = Convert.ToHexStringLower(SHA256.HashData(zip));
             var request = new LocalBrowserRun(zip, Guid.NewGuid(), source.Commit, hash, [1280], false,
-                ViteLaunch: true, Scaffold: scaffold, CandidateDigest: assignment.Candidate?.Digest);
+                ViteLaunch: true, Scaffold: scaffold, CandidateDigest: assignment.Candidate?.Digest, VerifySetup: verifySetup);
             LocalBrowserResult result;
             try { result = await runner(request, ct); }
             catch (InvalidOperationException ex)
@@ -81,6 +84,7 @@ internal sealed record ViteLaunch(int[] Criteria, bool Passed, string Observatio
             var report = await LocalQaBrowser.ReadReportAsync<Report>(evidence, ct);
             if (report.RequestId != request.RequestId || report.SourceCommitSha != source.Commit ||
                 report.SourceSha256 != hash || string.IsNullOrWhiteSpace(report.BrowserVersion) ||
+                (verifySetup && report.SetupCheck?.StartsWith("node scripts/verify-setup.mjs exited 0 after build, before preview.", StringComparison.Ordinal) != true) ||
                 !ValidCheckout(report) || evidence.GetEntry("dev.png") is not { Length: > 0 } || !ValidSteps(report, scaffold))
                 throw GameQaDefects.Agent("The development launch evidence does not match this source and invocation.");
             var passed = report is { Passed: true, Rendered: true, ViteClient: true, Status: 200, Errors.Length: 0 } &&

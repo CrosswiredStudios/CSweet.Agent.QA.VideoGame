@@ -1,6 +1,6 @@
 # Video Game QA
 
-[Version 5.16.0](releases/5.16.0.md) · QA can independently verify an unchanged candidate. The Vite runner opens both preview and development in Chromium.
+[Version 5.17.0](releases/5.17.0.md) · QA checks historical obligations against their own commits and runs fresh Chromium checks for the current correction and release.
 
 [Version 5.15.0](releases/5.15.0.md) · The `vite-clean-checkout-v2` check records the full ordered checkout and Chromium launch under one request, including the shell and lockfile observations.
 

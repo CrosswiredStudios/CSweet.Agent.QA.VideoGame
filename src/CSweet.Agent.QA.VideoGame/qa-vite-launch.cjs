@@ -18,7 +18,38 @@ async function portNumber() {
   return port;
 }
 
+// Use the locked project compiler and its own tsconfig. The disposable
+// file is checked alongside the original inputs and is never built or served.
+async function checkBrowserTypes(cwd) {
+  const dir = await fs.mkdtemp(path.join(cwd, '.qa-types-'));
+  const config = path.join(dir, 'tsconfig.json');
+  const sample = path.join(dir, 'browser-api.ts');
+  try {
+    await fs.writeFile(sample, [
+      "export const canvas = document.createElement('canvas').getContext('2d');",
+      "export const audio: typeof AudioContext = window.AudioContext;",
+      "export const offline: typeof OfflineAudioContext = window.OfflineAudioContext;"
+    ].join('\n'), { flag:'wx' });
+    await fs.writeFile(config, JSON.stringify({ extends:'../tsconfig.json', files:['browser-api.ts'] }), { flag:'wx' });
+    const files = await runCommand(cwd, path.join(cwd, 'node_modules', '.bin', 'tsc'),
+      ['--project', config, '--noEmit', '--listFiles'], 20000, undefined, 128 * 1024);
+    if (!files.split(/\r?\n/).some(line => path.resolve(cwd, line) === sample))
+      throw Error('The temporary API check was not compiled.');
+    return 'Project tsc --noEmit passed with the delivered tsconfig plus an isolated Canvas 2D, AudioContext and OfflineAudioContext type check. No application behavior was tested by this check.';
+  } catch (error) {
+    return 'Browser API type check unavailable: ' + error.message.slice(-300);
+  } finally {
+    await fs.unlink(sample);
+    await fs.unlink(config);
+    await fs.rmdir(dir);
+  }
+}
+
 async function npm(cwd, args, timeout, use) {
+  return runCommand(cwd, 'npm', args, timeout, use);
+}
+
+async function runCommand(cwd, executable, args, timeout, use, outputLimit = 3000) {
   const env = { PATH: process.env.PATH, HOME: '/tmp/csweet-developer', CI: 'true',
     npm_config_yes: 'true', npm_config_audit: 'false', npm_config_fund: 'false', NO_COLOR: '1',
     npm_config_prefer_offline: 'true', npm_config_fetch_retries: '1', npm_config_fetch_retry_mintimeout: '1000' };
@@ -27,18 +58,18 @@ async function npm(cwd, args, timeout, use) {
       if (process.env[key]) env[key] = process.env[key];
   }
   if (args[0] === 'install') env.npm_config_ignore_scripts = 'true';
-  const child = spawn('npm', args, { cwd, env, detached: true, stdio: ['ignore','pipe','pipe'] });
+  const child = spawn(executable, args, { cwd, env, detached: true, stdio: ['ignore','pipe','pipe'] });
   let output = '';
-  const append = bytes => { output = (output + bytes.toString()).slice(-3000); };
+  const append = bytes => { output = (output + bytes.toString()).slice(-outputLimit); };
   child.stdout.on('data', append);
   child.stderr.on('data', append);
   let timer;
   try {
     const closed = once(child, 'exit').then(([code]) => {
-      if (use || code !== 0) throw Error('npm ' + args.slice(0,2).join(' ') + ' stopped (' + code + '): ' + output.slice(-420));
+      if (use || code !== 0) throw Error(executable + ' ' + args.slice(0,2).join(' ') + ' stopped (' + code + '): ' + output.slice(-420));
     });
     const deadline = new Promise((_, reject) => {
-      timer = setTimeout(() => reject(Error('Timeout in npm ' + args.slice(0,2).join(' '))), timeout);
+      timer = setTimeout(() => reject(Error('Timeout in ' + executable + ' ' + args.slice(0,2).join(' '))), timeout);
     });
     await Promise.race([closed, deadline, ...(use ? [use(() => output, child)] : [])]);
     return output.trim();
@@ -74,11 +105,12 @@ async function run(request) {
   const report = { requestId: request.requestId, sourceCommitSha: request.sourceCommitSha, sourceSha256: request.buildSha256,
     candidateDigest: request.candidateDigest, node: process.version, steps: [], outputs: [], errors: [], passed: false };
   // Keep bounded terminal excerpts as untrusted evidence. Do not forward environment or cache paths.
-  function output(text) {
-    report.outputs.push(text.replace(/\x1b\[[0-9;]*m/g, '').replaceAll(process.cwd(), '.')
+  function excerpt(text) {
+    return text.replace(/\x1b\[[0-9;]*m/g, '').replaceAll(process.cwd(), '.')
       .replace(/(token|password|authorization|secret)\s*[:=]\s*[^\n]+/gi, '$1=[redacted]')
-      .replace(/https?:\/\/[^/\s@]+@/gi, 'https://[redacted]@').trim().slice(-650));
+      .replace(/https?:\/\/[^/\s@]+@/gi, 'https://[redacted]@').trim().slice(-650);
   }
+  function output(text) { report.outputs.push(excerpt(text)); }
   const originals = new Map();
   async function fingerprint(name) {
     const file = path.join(cwd, name);
@@ -99,8 +131,11 @@ async function run(request) {
   for (const name of ['SETUP.md', 'README.md']) {
     if (!originals.has(name)) continue;
     const text = await fs.readFile(path.join(cwd, name), 'utf8');
-    report.setup += name + ' ' + text.split(/\r?\n/).filter(line => /node|npm|dist|chromium|vite|launch/i.test(line))
-      .map(line => line.slice(0,180)).join(' ').slice(0,900) + '\n';
+    const lines = text.split(/\r?\n/);
+    const scope = lines.filter((line, i) => /scope|non-goals?|shell only/i.test(line) ||
+      /scope|non-goals?|shell only/i.test(lines[i+1] || '')).map(line => line.slice(0,180)).join(' ');
+    report.setup += name + ' ' + lines.filter(line => /node|npm|dist|chromium|vite|launch/i.test(line))
+      .map(line => line.slice(0,180)).join(' ').slice(0,900) + ' ' + scope.slice(0,500) + '\n';
   }
   async function checkSource() {
     for (const [name, hash] of originals) {
@@ -144,9 +179,35 @@ async function run(request) {
   await checkSource();
   await fs.access(path.join(cwd,'dist','index.html'));
   report.steps.push('npm run build -> dist/index.html');
+  if (request.verifySetup === true) {
+    // Fixed local check only. Never execute a command line supplied by the plan.
+    const script = 'scripts/verify-setup.mjs';
+    if (!originals.has(script) || await fs.realpath(path.join(cwd, script)) !== path.join(cwd, script))
+      throw Error('The declared setup check is missing from this exact candidate.');
+    const text = await runCommand(cwd, process.execPath, [script], 15000);
+    await checkSource();
+    report.setupCheck = 'node scripts/verify-setup.mjs exited 0 after build, before preview. ' + excerpt(text);
+  }
+  if (request.scaffold && originals.has('tsconfig.json') && pkg.devDependencies?.typescript) {
+    report.typeScriptBrowserCheck = await checkBrowserTypes(cwd);
+    await checkSource();
+  }
   const browser = await openBrowser();
   try {
     report.browserVersion = browser.version();
+    // Probe the clean browser before any candidate code can replace a global.
+    // No nodes are connected and no audio is rendered or played.
+    const probe = await browser.newContext({ serviceWorkers: 'block' });
+    try {
+      const blank = await probe.newPage();
+      report.browserWebAudioAvailable = await blank.evaluate(() => {
+        if (typeof AudioContext !== 'function' || typeof OfflineAudioContext !== 'function') return false;
+        try {
+          const offline = new OfflineAudioContext(1, 1, 44100);
+          return offline.destination.channelCount === 1 && offline.sampleRate === 44100;
+        } catch { return false; }
+      });
+    } finally { await probe.close(); }
     report.mediaRequests = 0;
     for (const script of ['preview','dev']) await serve(cwd, script, async (origin, announcement) => {
       output(announcement);

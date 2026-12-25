@@ -15,6 +15,18 @@ public sealed partial class SpecialistAgent
         {
             var client = context.CreateChatClient(new AgentLlmSelection(Settings.GetGuid("llmProviderId") ??
                 throw new InvalidOperationException("Configure an approved QA provider."), Settings.GetString("llmModel")));
+            if (assignment is { Scope: WorkExecutionScopes.Release, Handler: "quality", QualityDeployment: null,
+                    Candidate: { Repositories: [var repository], Documents.Count: 0 } } &&
+                assignment.Evidence.Any(e => e.Kind == "correction.inventory.v1"))
+            {
+                var planning = assignment.Input.Deserialize<WorkExecutionInputV1>(JsonSerializerOptions.Web)!.Planning!;
+                await using var workspace = await DeliveryCandidateWorkspace.MaterializeAsync(assignment, context, token);
+                await using var source = await GameQaInputWorkspace.FromCandidateAsync(workspace,
+                    repository.RepositoryId, repository.CandidateCommitSha, token);
+                var journal = new GameQaJournal(assignment, assignment.Input.Deserialize<WorkExecutionInputV1>(JsonSerializerOptions.Web)!,
+                    assignment.Candidate.Digest, context.Platform);
+                return await RetainedCheckout.RunAsync(assignment, planning, source, journal, context, runLocalBrowser, client, token);
+            }
             return await RunDeliveryScopeAsync(assignment, context, client, token,
                 ResolveContextWindowTokens(Settings), ResolveOutputTokens(Settings),
                 ResolveOutputTokens(Settings), browserRuntime);

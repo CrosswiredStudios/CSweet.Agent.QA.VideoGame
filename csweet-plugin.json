@@ -11,6 +11,7 @@
       "vite-dev-chromium-v1",
       "vite-clean-checkout-v2",
       "retained-checkout-v1",
+      "retained-history-v1",
       "review-verification-v1",
       "video-game-development",
       "test-planning",
@@ -23,7 +24,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.16.0",
+  "version": "5.17.0",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"

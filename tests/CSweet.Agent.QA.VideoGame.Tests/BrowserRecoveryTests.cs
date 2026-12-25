@@ -838,6 +838,7 @@ public sealed class BrowserRecoveryTests
                     if (run.ViteLaunch)
                     {
                         Assert.True(vite && run.Scaffold);
+                        Assert.Equal(finalLaunch, run.VerifySetup);
                         Assert.Null(run.Script);
                         using var source = new ZipArchive(new MemoryStream(run.Build));
                         Assert.NotNull(source.GetEntry("package-lock.json"));
@@ -859,7 +860,10 @@ public sealed class BrowserRecoveryTests
                              "npm run preview -> Chromium http://127.0.0.1:49860/ HTTP 200", "npm run dev -> Chromium http://127.0.0.1:49861/ HTTP 200"],
                             "http://127.0.0.1:49861/", 200, true,
                             scenario != "local-vite-static", [], true, "11.12.1", new('c',64), new('c',64), 0,
-                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0, "http://127.0.0.1:49860/", true);
+                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0, "http://127.0.0.1:49860/", true,
+                            BrowserWebAudioAvailable: true, SetupCheck: run.VerifySetup
+                                ? "node scripts/verify-setup.mjs exited 0 after build, before preview. Verified the recorded setup."
+                                : null);
                     if (probeRepair && run.Script?.Contains("offscreen target") == true)
                     {
                         var passed = run.Script.Contains("gl.FRAMEBUFFER_BINDING)") && !repairFails;

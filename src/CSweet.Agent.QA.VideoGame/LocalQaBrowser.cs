@@ -9,7 +9,7 @@ namespace CSweet.Agent.QA.VideoGame;
 
 internal sealed record LocalBrowserRun(byte[] Build, Guid RequestId, string Commit, string BuildHash,
     IReadOnlyList<int> Widths, bool RequireWebGl, string? Script = null, string? ScriptHash = null, int CriteriaCount = 0,
-    string? ProbeWorkingDirectory = null, bool ViteLaunch = false, bool Scaffold = false, string? CandidateDigest = null);
+    string? ProbeWorkingDirectory = null, bool ViteLaunch = false, bool Scaffold = false, string? CandidateDigest = null, bool VerifySetup = false);
 
 internal sealed record LocalBrowserResult(byte[] Evidence)
 {
@@ -65,7 +65,7 @@ internal static class LocalQaBrowser
             var args = JsonSerializer.Serialize(new
             {
                 run.RequestId, sourceCommitSha = run.Commit, buildSha256 = run.BuildHash,
-                viewportWidths = run.Widths, run.RequireWebGl, scriptSha256 = run.ScriptHash, run.CriteriaCount, run.Scaffold, run.CandidateDigest
+                viewportWidths = run.Widths, run.RequireWebGl, scriptSha256 = run.ScriptHash, run.CriteriaCount, run.Scaffold, run.CandidateDigest, run.VerifySetup
             }, new JsonSerializerOptions(JsonSerializerDefaults.Web));
             await RunAsync(temporary.FullName, runner, args, run.ProbeWorkingDirectory, token);
             using var packed = new MemoryStream();
