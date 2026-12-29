@@ -90,7 +90,11 @@ async function run(request) {
     const criteriaCount = Number.isInteger(request.criteriaCount) && request.criteriaCount > 0 ? request.criteriaCount : 64;
     const check = (name, satisfied, evidence, options) => {
       const criterion = options?.criterion, kind = options?.kind ?? 'assertion';
-      if (checks.length >= 24 || typeof name !== 'string' || !name.trim() || name.length > 160 ||
+      // Keep the receipt bounded without discarding a measured result over a long
+      // display label. The stable suffix distinguishes checks with the same prefix.
+      if (typeof name === 'string' && name.trim() && name.length > 160)
+        name = name.slice(0, 125).replace(/[\uD800-\uDBFF]$/, '') + '…#' + crypto.createHash('sha256').update(name).digest('hex').slice(0, 32);
+      if (checks.length >= 24 || typeof name !== 'string' || !name.trim() ||
           checks.some(item => item.name === name) || typeof satisfied !== 'boolean' ||
           typeof evidence !== 'string' || !evidence.trim() || evidence.length > 1000)
         throw Error('Use at most 24 uniquely named boolean checks with concrete evidence (up to 1000 characters).');
@@ -108,6 +112,59 @@ async function run(request) {
         throw Error("attach accepts only 'scenarios' with up to 2 MiB of JSON.");
       await fs.writeFile(path.join(evidenceRoot, 'scenarios.json'), text);
     };
+    // Capture values in the browser before crossing back to Node. Sampling after
+    // a Playwright round trip can miss a one-tick transition. The test supplies
+    // its own observation and action, and still has to assert the result.
+    const observeInput = async (type, action, read, frameCount = 3) => {
+      if (!['pointerdown', 'pointermove', 'pointerup', 'keydown', 'keyup', 'click'].includes(type) ||
+          typeof action !== 'function' || typeof read !== 'function' ||
+          !Number.isInteger(frameCount) || frameCount < 1 || frameCount > 60)
+        throw Error('Use observeInput(eventType, action, read, frameCount=3) with 1-60 frames.');
+      const key = '__qa_' + crypto.randomUUID().replaceAll('-', '');
+      // Playwright evaluates the same self-contained reader the test would pass
+      // to page.evaluate. A private key links registration to the result.
+      await page.evaluate(`((key, type, count, sample) => {
+        const snapshot = () => structuredClone(sample());
+        const before = snapshot();
+        const frames = [];
+        const controller = new AbortController();
+        const result = new Promise(resolve => {
+          const timeout = setTimeout(() => {
+            controller.abort();
+            resolve({error: 'Trusted input or subsequent animation frames were not observed'});
+          }, 4000);
+          const finish = value => {
+            controller.abort();
+            clearTimeout(timeout);
+            resolve(value);
+          };
+          window.addEventListener(type, event => {
+            if (!event.isTrusted) return;
+            controller.abort();
+            queueMicrotask(() => {
+              try {
+                const boundary = snapshot();
+                const record = () => {
+                  try {
+                    frames.push(snapshot());
+                    if (frames.length === count) finish({before, boundary, frames});
+                    else requestAnimationFrame(record);
+                  } catch (error) { finish({error: String(error)}); }
+                };
+                requestAnimationFrame(record);
+              } catch (error) { finish({error: String(error)}); }
+            });
+          }, {signal: controller.signal});
+        });
+        window[key] = result;
+      })('${key}', '${type}', ${frameCount}, (${read.toString()}))`);
+      await action();
+      const result = await page.evaluate(async key => {
+        try { return await window[key]; } finally { delete window[key]; }
+      }, key);
+      if (!result || result.error) throw Error(result?.error || 'Input observation lost on navigation');
+      return result;
+    };
     try {
       // QA may inspect and drive Playwright in this container. It must load the
       // production bundle from origin; scripts are retained for independent review.
@@ -115,8 +172,8 @@ async function run(request) {
       // the committed detector can locate it using process.cwd() on remeasurement.
       if (local && process.env.CSWEET_QA_PROBE_CWD) process.chdir(process.env.CSWEET_QA_PROBE_CWD);
       const AsyncFunction = Object.getPrototypeOf(async function() {}).constructor;
-      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', 'emitControlConsoleError', 'provideTestImage', script)(
-        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href, emitControlConsoleError, provideTestImage);
+      await new AsyncFunction('page', 'context', 'origin', 'check', 'attach', 'buildFileUrl', 'emitControlConsoleError', 'provideTestImage', 'observeInput', script)(
+        page, context, origin, check, attach, new URL('./', require('node:url').pathToFileURL(path.join(buildRoot, 'index.html'))).href, emitControlConsoleError, provideTestImage, observeInput);
     } catch (error) {
       // The authored test failing is a harness problem, not an application defect; page errors stay in errors.
       report.scriptError = String(error?.message ?? error).slice(0, 600);

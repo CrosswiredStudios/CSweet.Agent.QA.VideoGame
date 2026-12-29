@@ -90,11 +90,13 @@ public sealed partial class SpecialistAgent
             if (browser.Unavailable is { } resumedUnavailable)
                 return AgentWorkResult.Success(BrowserComputeReadiness.WaitOutcome(assignment, resumedUnavailable));
             var policy = GameQaBehavioralPolicy.For(input.Planning!, assignment);
-            var interactions = new GameQaInteractionTesting(assignment, prepared, journal, browser, context, policy);
+            var interactions = new GameQaInteractionTesting(assignment, prepared, journal, browser, context, policy,
+                input.Planning!.AcceptanceCriteria);
             await interactions.ResumeAsync(token);
             if (interactions.Pending) return AgentWorkResult.Success(interactions.WaitOutcome());
             var launch = await ViteLaunch.ObserveAsync(assignment, input.Planning!, prepared, journal, context, runLocalBrowser, token);
-            string BrowserEvidence() => browser.Evidence + "\n" + interactions.Evidence + "\n" + launch.Observation;
+            string BrowserEvidence() => browser.Evidence + "\n" + interactions.Evidence + "\n" + launch.Observation +
+                interactions.AuditScript + interactions.AuditContext();
             IReadOnlySet<int> Measured() => interactions.SatisfiedCriteria.Concat(launch.DevelopmentMeasurements(input.Planning!.AcceptanceCriteria)).ToHashSet();
             var savedReport = prior?.Payload.ValidatedReport ?? await journal.ReadResumeReportAsync(token);
             if ((browser.Failed || interactions.Failed) && savedReport?.Passed == true)
@@ -126,6 +128,7 @@ public sealed partial class SpecialistAgent
             if (string.IsNullOrWhiteSpace(model)) throw new InvalidOperationException("Configure an approved QA model.");
             await using var shell = GameQaHarness.CreateShell(path, workerBrowser);
             var client = context.CreateChatClient(new AgentLlmSelection(provider, model));
+            await interactions.ReviewCorrectionsAsync(client, token);
             var workingNote = new GameQaWorkingNote(journal, context.Platform);
             var reportTool = GameQaReport.CreateTool(path, prepared.Commit, input.Planning!.AcceptanceCriteria, reportBudget,
                 async (report, ct) => {
@@ -141,7 +144,9 @@ public sealed partial class SpecialistAgent
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, QualityEvidenceReview.Guidance + (assignment.QualityDeployment == null ? "" : DeliveryInstructions.Review),
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
-                interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(),
+                interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(interactions.NeedsMeasurement ? client : null,
+                    interactions.MeasurementIndexes.Where(i => i >= 0 && i < input.Planning.AcceptanceCriteria.Count)
+                        .ToDictionary(i => i, i => input.Planning.AcceptanceCriteria[i]), interactions.AuditContext),
                 GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)));
             qaOptions.ChatOptions!.Tools!.Add(workingNote.Tool());
             prepared.AttachGitHistory(assignment, context, qaOptions.ChatOptions);
@@ -167,7 +172,7 @@ public sealed partial class SpecialistAgent
                     BrowserAcceptance.Note(input.Planning!) + "\n" +
                     launch.Observation + "\n" +
                     (assignment.QualityDeployment != null ? DeliveryInstructions.Review + " Supply site to test_web_build.\n" : browser.UsesSeparateCompute ? "Approved planning requires separate browser compute.\n" : "The browser tools run in this QA VM. If you resumed into a fresh VM, rebuild the exact pinned candidate output before adding further checks.\n") +
-                    BrowserAcceptance.InteractionNote(input.Planning!, currentItem.TypeKey, policy, interactions.RunsUsed) + "\n" +
+                    BrowserAcceptance.InteractionNote(input.Planning!, currentItem.TypeKey, policy, interactions.RunsUsed, interactions.HasScenarioEvidence) + "\n" +
                     GameQaEngineNotes.For(input.Planning!) + await workingNote.PromptAsync(token) + "\n" +
                     $"Platform-verified {(assignment.QualityDeployment == null ? "source" : "deployment")} snapshot: commit {prepared.Commit}, " +
                     $"{prepared.SourceCount} original files checked against the broker-authorized snapshot before this run. " +

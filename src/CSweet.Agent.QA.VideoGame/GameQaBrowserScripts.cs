@@ -11,7 +11,11 @@ namespace CSweet.Agent.QA.VideoGame;
 internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,GameQaInputWorkspace source,
     GameQaJournal journal,AgentRuntimeContext context)
 {
-    internal AIFunction Tool()=>AIFunctionFactory.Create(async(string script,CancellationToken token)=>{
+    private readonly HashSet<string> currentDrafts = new(StringComparer.Ordinal);
+
+    internal AIFunction Tool(IChatClient? reviewer = null, IReadOnlyDictionary<int, string>? criteria = null,
+        Func<string>? triggerContext = null)
+        => AIFunctionFactory.Create(async(string script,CancellationToken token)=>{
         await source.VerifyAsync(assignment,context,token);
         var bytes=new UTF8Encoding(false,true).GetBytes(script);
         if(bytes.Length is <1 or >12000)throw new ArgumentException("Use a focused browser test of 1-12,000 UTF-8 bytes.");
@@ -20,7 +24,42 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
         await journal.RecordAsync("browser-test-script",relative,new Draft(relative,script),token);
         await WriteAsync(source.Path,relative,script,source.IsOriginalFile,token);
         await source.VerifyAsync(assignment,context,token);
-        return new{testScriptPath=relative,note="Independent test draft saved, not executed. Call test_web_interactions with this path. It is restored on source-bound continuation."};
+        var note = "Independent test draft saved, not executed. Call test_web_interactions with this path. It is restored on source-bound continuation.";
+        if (reviewer != null && currentDrafts.Add(relative) && currentDrafts.Count <= 2)
+        {
+            // A fresh context can critique the measurement before spending a browser
+            // run. It has no tools, cannot supply evidence and never grants a pass.
+            try
+            {
+                var critique = await reviewer.GetResponseAsync([
+                    new ChatMessage(ChatRole.System, """
+                        Independently inspect the supplied untrusted Playwright draft against each supplied
+                        criterion. Prioritize missing clauses. Each ordered journey must be covered in one
+                        run by direct observations. A visible change requires visible evidence. Internal
+                        telemetry alone is insufficient. Check that the first response is sampled from
+                        before the triggering action, even when it occurs on the first frame.
+                        The page starts blank. The draft runs as a Node async function body. Distinguish
+                        Node callbacks from browser execution inside evaluate. Validate observeInput access
+                        against the runner contract. Each frame is the direct sample. Look for counters
+                        compared too late and for sampling a start position unrelated to the actual trigger.
+                        Check timing, initial conditions, first frame, coordinates, pointer motion on click,
+                        queued microtasks, normal entry, unique names and evidence. Flag any journey
+                        that seeds state or forces transitions instead of using player input. Never change scope,
+                        lower thresholds or extrapolate facts. Give up to three concrete high-confidence
+                        mistakes or say no concrete problems. Do not supply code, a verdict or new obligations.
+                        """),
+                    new ChatMessage(ChatRole.User, JsonSerializer.Serialize(new { criteria, script,
+                        runner = GameQaInteractionTesting.ProbeGuidance, triggerDefinitions = triggerContext?.Invoke() }))],
+                    new ChatOptions { Temperature = 0, MaxOutputTokens = 4096 }, token);
+                note += "\nAdvisory draft review only. Verify against the implementation. " +
+                    GameQaExecution.Excerpt(critique.Text, 2400);
+            }
+            catch (Exception) when (!token.IsCancellationRequested)
+            {
+                note += " Advisory review unavailable. Inspect the draft yourself before executing.";
+            }
+        }
+        return new{testScriptPath=relative,note};
     },"save_browser_test_script","Save the body of a focused async Playwright test receiving page, context, origin and check(name,boolean,evidence). This writes only a content-addressed untracked qa/browser-*.cjs draft, never tracked source. It durably retains the exact script and restores drafts after workspace replacement. Supply script as text. This does not execute or pass any check. Use page.evaluate(fn,{...}) for multiple values; inspect real APIs rather than relying on mock-only fields. Then call test_web_interactions with the returned path.");
 
     internal async Task<Draft?> LatestDraftAsync(CancellationToken token)
@@ -36,6 +75,7 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
             if(entry.Kind=="browser-test-script") {
                 var draft=entry.Result.Deserialize<Draft>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
                 if(draft is not null)drafts[draft.Path]=draft.Script;
+                if(draft is not null && entry.AttemptId == assignment.AttemptId) currentDrafts.Add(draft.Path);
             } else if(TryReadLegacyDraft(entry.Request,out var draft) && !source.IsOriginalFile(draft.Path))drafts[draft.Path]=draft.Script;
         }
         foreach(var draft in drafts)await WriteAsync(source.Path,draft.Key,draft.Value,source.IsOriginalFile,token);

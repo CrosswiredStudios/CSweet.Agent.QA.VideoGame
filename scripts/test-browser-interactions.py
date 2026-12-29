@@ -39,6 +39,19 @@ const bound = await page.evaluate(() => {
 check('offscreen target', bound, 'bound framebuffer matched target: ' + bound);"""
 framebuffer_page = html + '<canvas></canvas>'
 cases = [('behavior', script, html, True),
+         ('trusted-boundary', """await page.goto(origin);
+            await page.evaluate(() => window.addEventListener('pointerdown', () => {
+              queueMicrotask(() => { window.entries=7; requestAnimationFrame(() => window.entries=8); });
+            }));
+            const {before,boundary,frames}=await observeInput('pointerdown', () => page.mouse.click(200,200),
+              () => ({count:window.entries}), 3);
+            check('event snapshot', before.count===0 && boundary.count===7 && frames.every(f=>f.count===8),
+              JSON.stringify({before,boundary,frames}));""", html, True),
+         ('untrusted-boundary', """await page.goto(origin);
+            await observeInput('pointerdown', () => page.dispatchEvent('button','pointerdown'), () => 1);
+            check('synthetic event was accepted',true,'unexpected');""", html, False),
+         ('long-labels', "await page.goto(origin); for(const suffix of ['a','b']) check('long'.repeat(50)+suffix, true, 'Measured '+suffix);", html, True),
+         ('duplicate-long-labels', "await page.goto(origin); for(let i=0;i<2;i++) check('long'.repeat(50), true, 'Measured '+i);", html, False),
          ('wrong-framebuffer-query', framebuffer_test.replace('getParameter(gl.FRAMEBUFFER_BINDING)', 'getParameter(gl.FRAMEBUFFER)'), framebuffer_page, False),
          ('corrected-framebuffer-query', framebuffer_test, framebuffer_page, True),
          ('failed-assertion', "await page.goto(origin); check('intentional',false,'Observed failure');", html, False),
@@ -80,6 +93,11 @@ for name, test, source, expected in cases:
             full_report = json.loads(archive.read('result.json'))
             assert full_report['passed'] == report['passed']
             assert len(full_report['checks']) == report['checkCount']
+            if name == 'long-labels':
+                labels = {check['name'] for check in full_report['checks']}
+                assert len(labels) == 2 and all(len(label) <= 160 for label in labels)
+            if name == 'duplicate-long-labels':
+                assert 'uniquely named' in full_report['scriptError']
             assert len(full_report['errors']) == report['errorCount']
         assert len(process.stdout.encode('utf-8')) < 8192
         assert subprocess.run(['docker','inspect',container],capture_output=True).returncode != 0, 'Container retained'
