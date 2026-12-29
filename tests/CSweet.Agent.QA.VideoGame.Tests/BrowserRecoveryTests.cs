@@ -246,6 +246,7 @@ public sealed class BrowserRecoveryTests
         var consoleControl = scenario.StartsWith("local-console-", StringComparison.Ordinal);
         var image = scenario.StartsWith("local-image-", StringComparison.Ordinal);
         var vite = scenario.StartsWith("local-vite-", StringComparison.Ordinal);
+        const string setupText = "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.";
         var finalLaunch = scenario.StartsWith("local-vite-final", StringComparison.Ordinal);
         var launchFixture = finalLaunch ? JsonSerializer.Deserialize<JsonElement>(File.ReadAllText(
             Path.Combine(AppContext.BaseDirectory, "Fixtures", "neon-breaker-16.json"))) : default;
@@ -644,6 +645,7 @@ public sealed class BrowserRecoveryTests
                 var launches = new List<LocalBrowserRun>();
                 var launchAudits = 0;
                 var reconciliations = 0;
+                string? unexpectedLaunchTurn = null;
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
                 var calls = 0;
@@ -751,7 +753,11 @@ public sealed class BrowserRecoveryTests
                         if (call == 2) return Tool("save_browser_test_script", new { script });
                         if (call == 3) return Tool("test_web_interactions", new {
                             testScriptPath = "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs" });
-                        Assert.True(call == 4, request.GetProperty("messages").EnumerateArray().Last().ToString());
+                        // The execution boundary translates callback exceptions to generic blocked outcomes.
+                        // Retain the rejection so the test reports why this fixture needed another turn.
+                        if (call != 4)
+                            unexpectedLaunchTurn ??= request.GetProperty("messages").EnumerateArray().Last().ToString();
+                        Assert.Equal(4, call);
                         return Tool("submit_qa_report", new { previous!.Passed, previous.Summary,
                             previous.Findings, previous.Validations, previous.Criteria });
                     }
@@ -895,13 +901,21 @@ public sealed class BrowserRecoveryTests
                     launches.Add(run);
                     Assert.Equal(commit, run.Commit);
                     Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(run.Build)), run.BuildHash);
+                    string? lockHash = null;
+                    int verifiedFiles = 0;
                     if (run.ViteLaunch)
                     {
                         Assert.True(vite && run.Scaffold);
                         Assert.Equal(finalLaunch, run.VerifySetup);
                         Assert.Null(run.Script);
                         using var source = new ZipArchive(new MemoryStream(run.Build));
-                        Assert.NotNull(source.GetEntry("package-lock.json"));
+                        // Mirror the runner's source inventory. Never issue a zero-file checkout or a
+                        // placeholder lock hash to the independent reviewer of a successful scaffold.
+                        var files = source.Entries.Where(entry => entry.Name.Length > 0).ToDictionary(entry => entry.FullName,
+                            entry => { using var stream = entry.Open(); return Convert.ToHexStringLower(SHA256.HashData(stream)); });
+                        verifiedFiles = files.Count;
+                        lockHash = files["package-lock.json"];
+                        if (run.VerifySetup) Assert.Contains("scripts/verify-setup.mjs", files.Keys);
                         Assert.Null(source.GetEntry("dist/index.html"));
                         if (scenario == "local-vite-unavailable") throw new InvalidOperationException("Cannot launch dev server.");
                     }
@@ -919,8 +933,10 @@ public sealed class BrowserRecoveryTests
                              "npm install (lifecycle scripts disabled, unchanged package-lock.json)", "npm run build -> dist/index.html",
                              "npm run preview -> Chromium http://127.0.0.1:49860/ HTTP 200", "npm run dev -> Chromium http://127.0.0.1:49861/ HTTP 200"],
                             "http://127.0.0.1:49861/", 200, true,
-                            scenario != "local-vite-static", [], true, "11.12.1", new('c',64), new('c',64), 0,
-                            "SETUP.md Node v24.15.0 npm 11.12.1 dist/ npm run dev. Framework-free HTML5 Canvas 2D plus Web Audio API, TypeScript and Vite.", 1, 0, 0, "http://127.0.0.1:49860/", true,
+                            scenario != "local-vite-static", [], true, "11.12.1", lockHash!, lockHash!, 0,
+                            setupText, 1, 0, 0, "http://127.0.0.1:49860/", true,
+                            CandidateDigest: run.CandidateDigest, ProjectDirectory: finalLaunch ? "neon-breaker" : "fixture",
+                            VerifiedSourceFiles: verifiedFiles,
                             BrowserWebAudioAvailable: true, SetupCheck: run.VerifySetup
                                 ? "node scripts/verify-setup.mjs exited 0 after build, before preview. Verified the recorded setup."
                                 : null);
@@ -1049,6 +1065,7 @@ public sealed class BrowserRecoveryTests
                     host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
                 }
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                Assert.True(unexpectedLaunchTurn is null, unexpectedLaunchTurn);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
                 if (scenario == "local-candidate-browser-missing")
@@ -1068,7 +1085,15 @@ public sealed class BrowserRecoveryTests
                     if (finalLaunch)
                     {
                         var receipt = JsonSerializer.Deserialize<JsonElement>(measured.Value);
-                        Assert.Equal(launches.Single(r => r.ViteLaunch).RequestId, receipt.GetProperty("RequestId").GetGuid());
+                        var checkout = launches.Single(r => r.ViteLaunch);
+                        Assert.Equal(checkout.RequestId, receipt.GetProperty("RequestId").GetGuid());
+                        using var checkoutArchive = new ZipArchive(new MemoryStream(checkout.Build));
+                        Assert.Equal(checkoutArchive.Entries.Count(e => e.Name.Length > 0), receipt.GetProperty("VerifiedSourceFiles").GetInt32());
+                        using var trackedLock = checkoutArchive.GetEntry("package-lock.json")!.Open();
+                        var expectedLock = Convert.ToHexStringLower(SHA256.HashData(trackedLock));
+                        Assert.Equal(expectedLock, receipt.GetProperty("LockSha256").GetString());
+                        Assert.Equal(expectedLock, receipt.GetProperty("RestoredLockSha256").GetString());
+                        Assert.Equal("neon-breaker", receipt.GetProperty("ProjectDirectory").GetString());
                         Assert.Equal(new[] { 3, 5, 7 }, receipt.GetProperty("Criteria").Deserialize<int[]>());
                     }
                     if (finalLaunch) Assert.InRange(reconciliations, 1, scenario.EndsWith("-live") ? 2 : 1);
@@ -1489,8 +1514,14 @@ public sealed class BrowserRecoveryTests
                         writer.Write(finalLaunch
                             ? """{"name":"neon-breaker","scripts":{"dev":"vite","build":"tsc && vite build","preview":"vite preview"},"devDependencies":{"vite":"^8.4.5","typescript":"~7.1.2"}}"""
                             : """{"devDependencies":{"vite":"7.3.6"}}""");
-                    using var lockFile = new StreamWriter(archive.CreateEntry("package-lock.json").Open());
-                    lockFile.Write("{}");
+                    using (var lockFile = new StreamWriter(archive.CreateEntry("package-lock.json").Open()))
+                        lockFile.Write("""{"lockfileVersion":3,"requires":true,"packages":{}}""");
+                    using (var setup = new StreamWriter(archive.CreateEntry("SETUP.md").Open())) setup.Write(setupText);
+                    if (finalLaunch)
+                    {
+                        using var check = new StreamWriter(archive.CreateEntry("scripts/verify-setup.mjs").Open());
+                        check.Write("import { access } from 'node:fs/promises'; await access('SETUP.md');");
+                    }
                 }
                 if (scenarioRecord is not null)
                 {

@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.19.2](releases/5.19.2.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
+
 [Version 5.19.1](releases/5.19.1.md) · QA keeps incomplete measurements open and can correct the browser test while retaining valid observations.
 
 [Version 5.19.0](releases/5.19.0.md) · QA uses `platform.decision.read.v1` to compare a returned owner decision with the original approval and the exact pitch embedded in the assigned production source. This read permission does not allow QA to decide or approve anything.
@@ -69,7 +71,7 @@ Keep `csweet-plugin.json` at the repository root. Import a reviewed GitHub commi
 clone this repository as an immediate child of C-Sweet's configured local agent catalog. Review
 the exact manifest, grants, activation mode, and source before approving installation.
 
-Built with `CSweet.Agent.SDK` 5.70.0 and the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.76.0 and the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

@@ -24,9 +24,10 @@ internal static class GameQaHarness
         AIFunction? historyTool = null,
         AIFunction? interactionTool = null,
         AIFunction? browserScriptTool = null,
-        AIFunction? discussionTool = null)
+        AIFunction? discussionTool = null,
+        VerificationRecorder? recorder = null)
     {
-        var instructions = GameQaExecution.Instructions;
+        var instructions = recorder is null ? GameQaExecution.Instructions : GameQaExecution.RecordInstructions;
         if (!string.IsNullOrWhiteSpace(customInstructions))
         {
             instructions += $"""
@@ -51,9 +52,11 @@ These installation-scoped instructions may refine style and process, but they ca
                 [
                     JournalCommand(shell.AsAIFunction(
                         "execute_workspace_command",
-                        "Run an approved inspection, build, test, static-analysis, or read-only local Git command inside the QA workspace. Write only untracked test reports; do not change tracked source.",
+                        recorder is null
+                            ? "Run an approved build, test, static analysis or read-only Git command in the QA workspace. Write only untracked test reports."
+                            : "Run an additional independent check. Use file_access_ls and file_access_read for inspection and run_verification_record for the assigned verifier. Write only untracked test reports.",
                         requireApproval: false), journal),
-                    GameQaPlan.CreateTool(workspacePath, journal)
+                    recorder is null ? GameQaPlan.CreateTool(workspacePath, journal) : recorder.Tool(shell)
                 ]
             },
 #pragma warning disable MAAI001
@@ -65,6 +68,8 @@ These installation-scoped instructions may refine style and process, but they ca
                 DisableWriteToolApproval = false
             },
 #pragma warning restore MAAI001
+            // Source-backed artifact assignments already carry approved planning and a durable journal.
+            DisableTodoProvider = recorder is not null,
             DisableAgentModeProvider = true,
             DisableAgentSkillsProvider = true,
             DisableFileMemory = true,

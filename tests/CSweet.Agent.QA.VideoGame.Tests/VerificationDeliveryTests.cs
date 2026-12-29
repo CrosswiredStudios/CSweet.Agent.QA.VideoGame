@@ -22,7 +22,7 @@ public sealed class VerificationDeliveryTests
     [Fact, Trait("Category","AgentHarness")]
     public Task Failed_capture_cannot_be_replaced_by_a_passing_transcript() => Exercise(false, false, true);
 
-    [LiveRecordFact, Trait("Category","AgentHarness")]
+    [LiveRecordFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Live_QA_selects_the_committed_record_runner() => Exercise(false, true);
 
     private sealed class LiveRecordFactAttribute : FactAttribute
@@ -84,6 +84,9 @@ public sealed class VerificationDeliveryTests
         var states = new Dictionary<string, AgentOperatingStateResponse>();
         ArtifactDocument? artifact = null;
         var submitted = new HashSet<string>();
+        var offered = new HashSet<string>(StringComparer.Ordinal);
+        var selections = new List<string>();
+        int selectionRounds = 0;
         int creates = 0, comments = 0, calls = 0, reads = 0, runnerCalls = 0;
         var runtime = new AgentTestRuntime()
             .RegisterCapability<ReadWorkItemCommentsRequest, WorkItemCommentPage>(WorkItemCapabilities.ReadComments,
@@ -141,15 +144,18 @@ public sealed class VerificationDeliveryTests
                 if (request.GetRawText().Contains("Audit the proposed QA pass"))
                     return JsonSerializer.SerializeToElement(new { text = """{"assessments":[{"supported":true,"requiresJourney":false,"reason":"Observed seven checks."}]}""" });
                 var call = ++calls;
+                if (call == 1)
+                    foreach (var tool in request.GetProperty("tools").EnumerateArray())
+                        offered.Add(tool.GetProperty("name").GetString()!);
                 if (live && runnerCalls == 0)
                 {
-                    Assert.InRange(call, 1, 5);
+                    Assert.InRange(++selectionRounds, 1, 5);
                     var chosen = await LiveImageFactAttribute.SelectAsync(request, "CSWEET_RECORD", token);
                     foreach (var tool in chosen.GetProperty("contents").EnumerateArray())
                     {
                         var name = tool.GetProperty("name").GetString();
-                        // Planning is a legal intermediate action. The same call budget and exact runner assertion still apply.
-                        if (name is "todos_add" or "todos_complete" or "read_task_discussion" or "file_access_ls" or "file_access_read" or "save_qa_test_plan") continue;
+                        selections.Add(name!);
+                        if (name is "read_task_discussion" or "file_access_ls" or "file_access_read") continue;
                         if (name == "execute_workspace_command")
                         {
                             var inspection = tool.GetProperty("arguments").GetProperty("command").GetString();
@@ -192,6 +198,15 @@ public sealed class VerificationDeliveryTests
             return await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, assignment);
         }
         var first = await Execute();
+        Assert.Contains("file_access_ls", offered);
+        Assert.Contains("file_access_read", offered);
+        Assert.Contains("run_verification_record", offered);
+        Assert.Contains("read_task_discussion", offered);
+        Assert.DoesNotContain("todos_add", offered);
+        Assert.DoesNotContain("save_qa_test_plan", offered);
+        if (live)
+            Assert.True(selectionRounds is >= 1 and <= 5 && runnerCalls == 1,
+                $"Expected one committed verifier in five turns. Selected tools: {string.Join(", ", selections)}");
         if (corrupt)
         {
             var failure = first.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(Json)!;
