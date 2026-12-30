@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.20.0](releases/5.20.0.md) uses SDK 5.80.0 for shared ticket discussions and recovery within existing permissions.
+
 [Version 5.19.2](releases/5.19.2.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
 
 [Version 5.19.1](releases/5.19.1.md) · QA keeps incomplete measurements open and can correct the browser test while retaining valid observations.
