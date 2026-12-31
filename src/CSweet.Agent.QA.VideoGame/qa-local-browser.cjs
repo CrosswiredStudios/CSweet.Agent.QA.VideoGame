@@ -27,9 +27,9 @@ function serverFor(root) {
   });
 }
 
-async function openBrowser() {
+async function openBrowser(executablePath) {
   const { chromium } = require('playwright');
-  return chromium.launch({ headless: true, args: [
+  return chromium.launch({ executablePath, headless: true, args: [
     '--use-gl=angle', '--use-angle=swiftshader', '--enable-unsafe-swiftshader',
     '--autoplay-policy=no-user-gesture-required', '--no-proxy-server',
     '--host-resolver-rules=MAP * ~NOTFOUND, EXCLUDE 127.0.0.1', '--force-webrtc-ip-handling-policy=disable_non_proxied_udp'

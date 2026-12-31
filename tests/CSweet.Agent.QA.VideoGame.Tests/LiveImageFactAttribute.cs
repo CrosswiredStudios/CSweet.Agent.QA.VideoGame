@@ -3,8 +3,8 @@ using System.Text.Json;
 
 namespace CSweet.Agent.QA.VideoGame.Tests;
 
-// Only the invented local-image-live case is eligible. The production agent builds the
-// conversation and tools. The harness scripts setup and final reporting around one live decision.
+// Only synthetic fixtures are eligible. The production agent builds the
+// conversation and tools. The harness scripts setup and final reporting around the live recovery turns.
 public sealed class LiveImageFactAttribute : FactAttribute
 {
     public LiveImageFactAttribute()
@@ -13,16 +13,15 @@ public sealed class LiveImageFactAttribute : FactAttribute
             Skip = "Set CSWEET_QA_IMAGE_LIVE_URL and CSWEET_QA_IMAGE_LIVE_MODEL for synthetic live inference.";
     }
 
-    internal static async Task<JsonElement> DecideAsync(JsonElement request, CancellationToken token)
+    internal static void AssertOneRepair(IEnumerable<JsonElement> turns)
     {
-        var decision = await SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", token);
-        var call = Assert.Single(decision.GetProperty("contents").EnumerateArray());
-        Assert.Equal("repair_missing_test_image", call.GetProperty("name").GetString());
+        var call = Assert.Single(turns.SelectMany(turn => turn.GetProperty("contents").EnumerateArray()),
+            part => part.GetProperty("name").GetString() == "repair_missing_test_image");
         Assert.Empty(call.GetProperty("arguments").EnumerateObject());
-        return decision;
     }
 
-    internal static async Task<JsonElement> SelectAsync(JsonElement request, string prefix, CancellationToken token)
+    internal static async Task<JsonElement> SelectAsync(JsonElement request, string prefix, CancellationToken token,
+        string? capture = null)
     {
         var messages = new List<object>();
         if (request.TryGetProperty("instructions", out var instructions) && instructions.ValueKind == JsonValueKind.String)
@@ -52,12 +51,19 @@ public sealed class LiveImageFactAttribute : FactAttribute
         var tools = request.GetProperty("tools").EnumerateArray().Select(t => new { type = "function",
             function = new { name = t.GetProperty("name"), description = t.GetProperty("description"),
                 parameters = t.GetProperty("jsonSchema") } }).ToArray();
-        using var client = new HttpClient { Timeout = TimeSpan.FromMinutes(5) };
+        using var client = new HttpClient(new SocketsHttpHandler { AllowAutoRedirect=false }) { Timeout = TimeSpan.FromMinutes(5) };
         var url = Environment.GetEnvironmentVariable(prefix + "_URL")!.TrimEnd('/') + "/chat/completions";
         var model = Environment.GetEnvironmentVariable(prefix + "_MODEL") ?? throw new InvalidOperationException("Live model ID required.");
-        using var response = await client.PostAsJsonAsync(url, new { model, messages, tools, tool_choice = "auto" }, token);
+        var body = JsonSerializer.SerializeToUtf8Bytes(new { model, messages, tools, tool_choice = "auto" },JsonSerializerOptions.Web);
+        if (capture != null) await SaveAsync(".request.json",body);
+        using var contentBody = new ByteArrayContent(body);
+        contentBody.Headers.ContentType = new("application/json") { CharSet = "utf-8" };
+        using var response = await client.PostAsync(url,contentBody,token);
+        var bytes = await response.Content.ReadAsByteArrayAsync(token);
+        if (capture != null) await SaveAsync(".response.json",bytes);
         response.EnsureSuccessStatusCode();
-        var reply = await response.Content.ReadFromJsonAsync<JsonElement>(token);
+        var reply = JsonSerializer.Deserialize<JsonElement>(bytes);
+        Assert.Equal(model,reply.GetProperty("model").GetString());
         var selected = reply.GetProperty("choices")[0].GetProperty("message").GetProperty("tool_calls").EnumerateArray();
         var contents = selected.Select(call =>
         {
@@ -69,5 +75,11 @@ public sealed class LiveImageFactAttribute : FactAttribute
         }).ToArray();
         Assert.NotEmpty(contents);
         return JsonSerializer.SerializeToElement(new { role = "assistant", contents });
+
+        async Task SaveAsync(string suffix, byte[] payload)
+        {
+            await using var file = new FileStream(capture+suffix,FileMode.CreateNew,FileAccess.Write);
+            await file.WriteAsync(payload,token);
+        }
     }
 }

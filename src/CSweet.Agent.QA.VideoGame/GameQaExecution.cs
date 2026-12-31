@@ -140,7 +140,7 @@ public sealed partial class SpecialistAgent
                     await journal.AuditPassAsync(client, report, launch.Include(interactions.IndependentRuns), BrowserEvidence(), ct);
                     await prepared.VerifyAsync(assignment, context, ct); await journal.SaveReportAsync(report, ct);
                 }, ValidateBrowserResult, recorder, !launch.Passed || assignment.Verification != null ? null :
-                    (report, ct) => launch.ReassessAsync(report, input.Planning, client, journal, ct));
+                    (report, ct) => launch.ReassessAsync(report, input.Planning, client, journal, context, ct));
             var qaOptions = GameQaHarness.CreateOptions(context.Identity?.DisplayName ?? "Video Game QA", path, shell, QualityEvidenceReview.Guidance + (assignment.QualityDeployment == null ? "" : DeliveryInstructions.Review),
                 SpecialistAgent.ResolveContextWindowTokens(Settings), SpecialistAgent.ResolveOutputTokens(Settings),
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),

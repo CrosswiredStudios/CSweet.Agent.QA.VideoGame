@@ -36,15 +36,9 @@ internal static class LocalQaBrowser
         {
             var build = temporary.CreateSubdirectory(run.ViteLaunch ? "candidate" : "build").FullName;
             var evidence = temporary.CreateSubdirectory("evidence").FullName;
-            var modules = temporary.CreateSubdirectory("node_modules").FullName;
+            await PrepareBrowserAsync(temporary, token);
             using (var archive = new ZipArchive(new MemoryStream(run.Build, writable: false), ZipArchiveMode.Read))
                 archive.ExtractToDirectory(build);
-            // The Office development image already caches these exact Playwright packages.
-            // Read the content-addressed cache directly, without npm, network, or candidate dependencies.
-            await ExtractPackageAsync(modules, "playwright",
-                "0M+L3LAD8/nm554LOla9Ayx0j0tmFZ0FBcoQ7F1VuVHpM/XpiC8RcDzBQB8W5+hA8L22THxELzeF+2WcUzvcLg==", token);
-            await ExtractPackageAsync(modules, "playwright-core",
-                "wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==", token);
             await WriteRunnerAsync("qa-local-browser.cjs", token);
             await WriteRunnerAsync("qa-request-policy.cjs", token);
             var runner = "qa-local-browser.cjs";
@@ -100,6 +94,32 @@ internal static class LocalQaBrowser
         await using var stream = entry.Open();
         return await JsonSerializer.DeserializeAsync<T>(stream, new JsonSerializerOptions(JsonSerializerDefaults.Web), token)
             ?? throw new InvalidOperationException("The Chromium result is missing.");
+    }
+
+    private static async Task PrepareBrowserAsync(DirectoryInfo temporary, CancellationToken token)
+    {
+        var modules = temporary.CreateSubdirectory("node_modules").FullName;
+        // Use the Office image's verified cache without npm or candidate dependencies.
+        await ExtractPackageAsync(modules, "playwright",
+            "0M+L3LAD8/nm554LOla9Ayx0j0tmFZ0FBcoQ7F1VuVHpM/XpiC8RcDzBQB8W5+hA8L22THxELzeF+2WcUzvcLg==", token);
+        await ExtractPackageAsync(modules, "playwright-core",
+            "wPYSwEBJY9GHraISXqyqtx0na0LpO3XEX7jNDhntbex7tzUS7kLnZsOlFruFJB4Hi/rhDMjXGqHewDZ68nYZVw==", token);
+    }
+
+    internal static async Task<bool> CheckLoopbackAsync(CancellationToken ct)
+    {
+        if (!OperatingSystem.IsLinux() || !File.Exists(Node) || !Directory.Exists(Path.Combine(ImageRoot, "browsers")))
+            return false;
+        var work = Directory.CreateTempSubdirectory("csweet-qa-check-");
+        try
+        {
+            await PrepareBrowserAsync(work, ct);
+            foreach (var file in new[] { "qa-local-browser.cjs", "qa-loopback-check.cjs" })
+                await File.WriteAllTextAsync(Path.Combine(work.FullName, file), GameQaInteractionTesting.Resource(file), ct);
+            await RunAsync(work.FullName, "qa-loopback-check.cjs", "", null, ct);
+            return true;
+        }
+        finally { work.Delete(recursive: true); }
     }
 
     private static async Task ExtractPackageAsync(string modules, string package, string integrity, CancellationToken token)
