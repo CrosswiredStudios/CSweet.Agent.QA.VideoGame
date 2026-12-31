@@ -16,6 +16,7 @@ internal sealed class GameQaInputWorkspace : IAsyncDisposable
     internal string Commit { get; private set; } = "";
     internal Action<PlatformCapabilityException>? OnInspectionConflict { get; set; }
     internal int SourceCount => hashes.Count;
+    internal bool IsGitWorkspace => code is not null;
     internal string SourceIdentity => Convert.ToHexStringLower(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(new {
         Commit, Files=hashes.OrderBy(x=>x.Key,StringComparer.Ordinal).Select(x=>new {x.Key,x.Value}).ToArray() })));
     internal static async Task<GameQaInputWorkspace> PrepareAsync(WorkExecutionAssignment assignment, WorkItemDeliverySpecification delivery,

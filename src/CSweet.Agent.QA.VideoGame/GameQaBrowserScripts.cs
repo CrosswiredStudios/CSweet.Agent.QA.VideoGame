@@ -17,12 +17,10 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
         Func<string>? triggerContext = null)
         => AIFunctionFactory.Create(async(string script,CancellationToken token)=>{
         await source.VerifyAsync(assignment,context,token);
-        var bytes=new UTF8Encoding(false,true).GetBytes(script);
-        if(bytes.Length is <1 or >12000)throw new ArgumentException("Use a focused browser test of 1-12,000 UTF-8 bytes.");
-        var relative="qa/browser-"+Convert.ToHexStringLower(SHA256.HashData(bytes))+".cjs";
-        // Persist first: a lost reply or replaced workspace can restore exactly this draft.
+        var relative = DraftPath(script);
+        // The journal owns the draft. Materializing it inside a root-served site
+        // would change both the pinned build hash and the site's public files.
         await journal.RecordAsync("browser-test-script",relative,new Draft(relative,script),token);
-        await WriteAsync(source.Path,relative,script,source.IsOriginalFile,token);
         await source.VerifyAsync(assignment,context,token);
         var note = "Independent test draft saved, not executed. Call test_web_interactions with this path. It is restored on source-bound continuation.";
         if (reviewer != null && currentDrafts.Add(relative) && currentDrafts.Count <= 2)
@@ -60,26 +58,53 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
             }
         }
         return new{testScriptPath=relative,note};
-    },"save_browser_test_script","Save the body of a focused async Playwright test receiving page, context, origin and check(name,boolean,evidence). This writes only a content-addressed untracked qa/browser-*.cjs draft, never tracked source. It durably retains the exact script and restores drafts after workspace replacement. Supply script as text. This does not execute or pass any check. Use page.evaluate(fn,{...}) for multiple values; inspect real APIs rather than relying on mock-only fields. Then call test_web_interactions with the returned path.");
+    },"save_browser_test_script","Save the body of a focused async Playwright test receiving page, context, origin and check(name,boolean,evidence). The returned path identifies a private source-bound journal entry. Pass it unchanged to test_web_interactions, including after workspace replacement. Supply script as text. This does not execute or pass any check. Use page.evaluate(fn,{...}) for multiple values; inspect real APIs rather than relying on mock-only fields. Then call test_web_interactions with the returned path.");
 
     internal async Task<Draft?> LatestDraftAsync(CancellationToken token)
     {
         var entry = (await journal.ReadScriptDraftsAsync(token)).LastOrDefault(e => e.Kind == "browser-test-script");
-        return entry?.Result.Deserialize<Draft>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
+        return entry is null ? null : ReadDraft(entry);
     }
 
     internal async Task RestoreAsync(CancellationToken token)
     {
-        var drafts=new Dictionary<string,string>(StringComparer.Ordinal);
-        foreach(var entry in await journal.ReadScriptDraftsAsync(token)) {
-            if(entry.Kind=="browser-test-script") {
-                var draft=entry.Result.Deserialize<Draft>(new JsonSerializerOptions(JsonSerializerDefaults.Web));
-                if(draft is not null)drafts[draft.Path]=draft.Script;
-                if(draft is not null && entry.AttemptId == assignment.AttemptId) currentDrafts.Add(draft.Path);
-            } else if(TryReadLegacyDraft(entry.Request,out var draft) && !source.IsOriginalFile(draft.Path))drafts[draft.Path]=draft.Script;
-        }
-        foreach(var draft in drafts)await WriteAsync(source.Path,draft.Key,draft.Value,source.IsOriginalFile,token);
+        foreach (var entry in await journal.ReadScriptDraftsAsync(token))
+            if (entry.Kind == "browser-test-script" && entry.AttemptId == assignment.AttemptId)
+                currentDrafts.Add(ReadDraft(entry).Path);
     }
+
+    internal static async Task<string?> FindAsync(GameQaJournal journal, string path, bool allowLegacy,
+        GameQaInputWorkspace source, CancellationToken token)
+    {
+        foreach (var entry in (await journal.ReadScriptDraftsAsync(token)).Reverse())
+        {
+            if (entry.Kind == "browser-test-script")
+            {
+                var draft = ReadDraft(entry);
+                if (draft.Path == path) return draft.Script;
+            }
+            else if (allowLegacy && TryReadLegacyDraft(entry.Request, out var legacy) &&
+                     legacy.Path == path && !source.IsOriginalFile(path))
+                return legacy.Script;
+        }
+        return null;
+    }
+
+    internal static Draft ReadDraft(GameQaJournal.Entry entry)
+    {
+        var draft = entry.Result.Deserialize<Draft>(JsonSerializerOptions.Web);
+        if (draft?.Script is null || draft.Path != DraftPath(draft.Script) || entry.Request != draft.Path)
+            throw new InvalidOperationException("The saved QA probe does not match its content address.");
+        return draft;
+    }
+
+    internal static string DraftPath(string script)
+    {
+        var bytes = new UTF8Encoding(false, true).GetBytes(script);
+        if (bytes.Length is < 1 or > 12000) throw new ArgumentException("Use a focused browser test of 1-12,000 UTF-8 bytes.");
+        return "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(bytes)) + ".cjs";
+    }
+
     internal static bool TryReadLegacyDraft(string request,out Draft draft)
     {
         draft=null!;
@@ -93,20 +118,6 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
             return Regex.IsMatch(draft.Path,@"\Aqa/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(cjs|mjs|js)\z") &&
                 new UTF8Encoding(false,true).GetByteCount(draft.Script) is >0 and <=12000;
         }catch(JsonException){return false;}
-    }
-    internal static async Task WriteAsync(string workspace,string relative,string script,Func<string,bool> original,CancellationToken token)
-    {
-        if(!Regex.IsMatch(relative,@"\Aqa/[A-Za-z0-9_-][A-Za-z0-9_.-]*\.(cjs|mjs|js)\z")||original(relative)||
-            new UTF8Encoding(false,true).GetByteCount(script) is <1 or >12000)
-            throw new InvalidOperationException("A retained browser draft must be a bounded untracked qa script, never original source.");
-        var path=Path.Combine(workspace,relative.Replace('/',Path.DirectorySeparatorChar));
-        for(var ancestor=path;ancestor is not null;ancestor=Path.GetDirectoryName(ancestor)) {
-            try {if((File.GetAttributes(ancestor)&FileAttributes.ReparsePoint)!=0)throw new InvalidOperationException("Browser draft paths cannot be links.");}
-            catch(FileNotFoundException){}catch(DirectoryNotFoundException){}
-        }
-        if(File.Exists(path)&&await File.ReadAllTextAsync(path,token)==script)return;
-        Directory.CreateDirectory(Path.GetDirectoryName(path)!);
-        await File.WriteAllTextAsync(path,script,new UTF8Encoding(false),token);
     }
     internal sealed record Draft(string Path,string Script);
 }

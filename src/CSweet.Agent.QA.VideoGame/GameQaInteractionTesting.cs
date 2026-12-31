@@ -179,7 +179,11 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal async Task ResumeAsync(CancellationToken token)
     {
         state = (await context.Platform.ReadOperatingStateAsync<State>(key,token))?.Payload;
-        if(state is null)return;
+        if (state is null)
+        {
+            browser.RecheckLegacyRootOnRetry();
+            return;
+        }
         if (!browser.UsesSeparateCompute)
         {
             ValidateBinding();
@@ -250,15 +254,15 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             else throw new InvalidOperationException("No isolated QA-authored missing image was verified. Preserve the failure and submit a nonpassing report.");
             testScriptPath = "retained image probe with runner-supplied fixture";
         }
-        else script = await ReadScriptAsync(source.Path,testScriptPath ?? throw new ArgumentException("Supply the saved testScriptPath."),token);
-        var hash = Hash(Encoding.UTF8.GetBytes(script));
-        if (!browser.UsesSeparateCompute && !repairMissingImage)
+        else
         {
-            var draft = await journal.ReadScriptDraftsAsync(token);
-            if (!draft.Any(entry => entry.Kind == "browser-test-script" &&
-                entry.Result.TryGetProperty("script", out var savedScript) && savedScript.GetString() == script))
+            ArgumentException.ThrowIfNullOrWhiteSpace(testScriptPath);
+            var saved = await GameQaBrowserScripts.FindAsync(journal, testScriptPath, browser.UsesSeparateCompute, source, token);
+            if (saved is null && !browser.UsesSeparateCompute)
                 throw new InvalidOperationException("Save the independent script with save_browser_test_script before executing it in the assigned QA VM.");
+            script = saved ?? await ReadScriptAsync(source.Path, testScriptPath, token);
         }
+        var hash = Hash(Encoding.UTF8.GetBytes(script));
         if(state is null || state.ScriptSha256!=hash) {
             if(state is {Complete:false})throw new InvalidOperationException("Resume the existing behavioral test before starting another.");
             if (state is not null) ValidateBinding();
@@ -453,8 +457,8 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         "Run the shared browser scenario contract on the exact build test_web_build tested: it opens the build with ?csweet-scenarios, " +
         "calls window.csweetScenarios.run(), judges every check from its expected and observed values (a check whose observation cites no " +
         "emitted event fails), repeats scoped runs on verified deployment subdirectories and compares each run with its own generated " +
-        "csweet:observed section in this source. It is the same runner the author's receipt used. Run it first when the ticket declares " +
-        "browser interaction unless the exact-build assessment is retained. A fresh check counts as one behavioral run.");
+        "csweet:observed section in this source. It is the same runner the author's receipt used. Run it first when the application supplies " +
+        "shared scenarios unless the exact-build assessment is retained. Otherwise measure the declared criteria with test_web_interactions. A fresh check counts as one behavioral run.");
 
     /// <summary>Observation records with a generated scenario section, bounded and skipping dependency and output trees.</summary>
     internal static IReadOnlyList<(string Path, ScenarioCapture Capture)> ScenarioRecords(string sourceRoot)

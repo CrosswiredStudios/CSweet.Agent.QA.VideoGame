@@ -54,6 +54,41 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         await AdvanceAsync(token);
     }
 
+    // Earlier root archives included a worker-specific SDK receipt. On an authorized
+    // retry without any interaction run, request fresh smoke evidence. Preserve the
+    // old journal and CAS cursor until a new measurement is durably recorded.
+    internal void RecheckLegacyRootOnRetry()
+    {
+        if (source.IsGitWorkspace && state is { Complete: true, PrivateRoot: false, Report.Passed: true,
+                LocalBuildDirectory: { } directory } && IsRoot(directory) &&
+            assignment.PriorOutcomes?.Any(o => o.StageExecutionId == assignment.StageExecutionId &&
+                o.AttemptId != assignment.AttemptId && o.Disposition == WorkExecutionDispositions.Blocked) == true)
+        {
+            state = null;
+            Evidence = "";
+        }
+    }
+
+    private bool IsRoot(string directory) =>
+        Path.GetRelativePath(source.Path, Path.Combine(source.Path, directory)) == ".";
+
+    private async Task<byte[]> ReadBuildAsync(string directory, CancellationToken token)
+    {
+        if (!source.DeploymentPackage.IsEmpty) return source.DeploymentPackage.ToArray();
+        if (!source.IsGitWorkspace || !IsRoot(directory)) return await ArchiveAsync(source.Path, directory, token);
+
+        // The SDK reserves this path outside the source snapshot. Never filter an
+        // entire directory. Old workers also materialized journal drafts on disk.
+        var drafts = new Dictionary<string, string>(StringComparer.Ordinal);
+        foreach (var entry in await journal.ReadScriptDraftsAsync(token))
+        {
+            if (entry.Kind != "browser-test-script") continue;
+            var draft = GameQaBrowserScripts.ReadDraft(entry);
+            if (!source.IsOriginalFile(draft.Path)) drafts[draft.Path] = draft.Script;
+        }
+        return await ArchiveAsync(source.Path, directory, token, drafts);
+    }
+
     internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(async (string buildDirectory, IReadOnlyList<int> viewportWidths,
         bool requireWebGl, CancellationToken token) =>
     {
@@ -78,7 +113,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         {
             ValidateWidths(viewportWidths);
             await source.VerifyAsync(assignment, context, token);
-            var bytes = source.DeploymentPackage.IsEmpty ? await ArchiveAsync(source.Path, buildDirectory, token) : source.DeploymentPackage.ToArray();
+            var bytes = await ReadBuildAsync(buildDirectory, token);
             await source.VerifyAsync(assignment, context, token);
             var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
             var input = await context.Platform.Compute.StageBuildAsync(source.Commit, bytes, token);
@@ -96,7 +131,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
                 instruction = Unavailable + " Finish this turn now without submit_qa_report or any verdict." };
         return new { pending = Pending, unavailable = false, evidence = (string?)Evidence, operationId = OperationId,
             instruction = Pending ? "Compute is running. Finish this turn; the platform resumes QA automatically. Do not poll or claim a browser pass." : "Assess the observed browser results against the exact acceptance criteria." };
-    }, "test_web_build", "Test the actual static web build from this assigned source with Playwright and Chromium in the assigned QA VM, unless approved planning explicitly requires separate compute. For an assigned deployment use site directly. Otherwise build the project and supply its workspace-relative output directory (for example dist), accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
+    }, "test_web_build", "Test the actual static web build from this assigned source with Playwright and Chromium in the assigned QA VM, unless approved planning explicitly requires separate compute. For an assigned deployment use site directly. Otherwise follow the approved launch method. Supply buildDirectory '.' for a directly served root, or the actual workspace-relative output directory for a compiled site. Use accepted viewportWidths (desktop-only normally [1280]) and requireWebGl only if that renderer is required. Source and build hashes are bound by code. Returns pending while transferring/testing; finish the turn without a verdict and QA resumes automatically. Screenshots and traces are retained in the QA evidence journal. This smoke test does not establish gameplay, FPS or device compatibility.");
 
     private async Task RunLocalAsync(string directory, IReadOnlyList<int> widths, bool requireWebGl, CancellationToken token)
     {
@@ -110,7 +145,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
             return;
         }
         var expected = new BrowserState(source.Commit, source.SourceIdentity, hash, bytes.Length, widths.ToArray(), requireWebGl,
-            LocalBuildDirectory: directory);
+            LocalBuildDirectory: directory, PrivateRoot: source.IsGitWorkspace && IsRoot(directory));
         var requestId = Guid.NewGuid();
         var result = await localRunner!(new(bytes, requestId, source.Commit, hash, widths, requireWebGl), token);
         await source.VerifyAsync(assignment, context, token);
@@ -132,7 +167,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
     private async Task<byte[]> ReadLocalBuildAsync(string directory, CancellationToken token)
     {
         await source.VerifyAsync(assignment, context, token);
-        var bytes = source.DeploymentPackage.IsEmpty ? await ArchiveAsync(source.Path, directory, token) : source.DeploymentPackage.ToArray();
+        var bytes = await ReadBuildAsync(directory, token);
         await source.VerifyAsync(assignment, context, token);
         return bytes;
     }
@@ -403,12 +438,13 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
             throw new ArgumentException("Use one to four distinct viewport widths between 240 and 3840.");
     }
 
-    internal static async Task<byte[]> ArchiveAsync(string workspace, string relative, CancellationToken token)
+    internal static async Task<byte[]> ArchiveAsync(string workspace, string relative, CancellationToken token,
+        IReadOnlyDictionary<string, string>? gitRootDrafts = null)
     {
         if (string.IsNullOrWhiteSpace(relative) || System.IO.Path.IsPathRooted(relative)) throw new ArgumentException("Use a workspace-relative build directory.");
         var root = System.IO.Path.GetFullPath(workspace);
         var directory = System.IO.Path.GetFullPath(System.IO.Path.Combine(root, relative));
-        if (!directory.StartsWith(root + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal) || !Directory.Exists(directory))
+        if ((relative != "." && !directory.StartsWith(root + System.IO.Path.DirectorySeparatorChar, StringComparison.Ordinal)) || !Directory.Exists(directory))
             throw new ArgumentException("The build directory must be inside this QA workspace.");
         for (var ancestor = directory; ancestor is not null; ancestor = System.IO.Path.GetDirectoryName(ancestor))
             if ((File.GetAttributes(ancestor) & FileAttributes.ReparsePoint) != 0) throw new InvalidOperationException("Build paths cannot be links.");
@@ -429,9 +465,19 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
             long total = 0;
             foreach (var file in files.Order(StringComparer.Ordinal))
             {
+                var name = Path.GetRelativePath(directory, file).Replace('\\', '/');
+                if (gitRootDrafts is not null && name == ".csweet/runtime-workspace.txt") continue;
+                if (gitRootDrafts is not null && gitRootDrafts.TryGetValue(name, out var draft))
+                {
+                    var expected = System.Text.Encoding.UTF8.GetBytes(draft);
+                    if (new FileInfo(file).Length != expected.Length ||
+                        !(await File.ReadAllBytesAsync(file, token)).SequenceEqual(expected))
+                        throw new InvalidOperationException("An earlier QA draft changed in this checkout. Use a fresh checkout of the same revision.");
+                    continue;
+                }
                 total += new FileInfo(file).Length;
                 if (total > 64 * 1024 * 1024) throw new InvalidOperationException("Expanded build exceeds 64 MiB.");
-                var entry = archive.CreateEntry(System.IO.Path.GetRelativePath(directory, file).Replace('\\', '/'), CompressionLevel.Fastest);
+                var entry = archive.CreateEntry(name, CompressionLevel.Fastest);
                 entry.LastWriteTime = new DateTimeOffset(2000, 1, 1, 0, 0, 0, TimeSpan.Zero);
                 await using var stream = entry.Open();
                 await using var input = File.OpenRead(file); await input.CopyToAsync(stream, token);
@@ -459,7 +505,7 @@ internal sealed class GameQaBrowserTesting(WorkExecutionAssignment assignment, G
         IReadOnlyList<int> Widths, bool RequireWebGl, Guid? EnvironmentId = null, int Step = 0, int UploadOffset = 0,
         BrowserRequest? Pending = null, Guid? OperationId = null, BrowserReport? Report = null, int EvidenceOffset = 0, bool Complete = false,
         Guid? TestOperationId = null, int Cursor = 0, int UploadRecoveries = 0, int EvidenceReadRecoveries = 0, ComputeBuildArchiveInput? BuildInput = null,
-        int ArchiveCompatibilityRetries = 0, string? LocalBuildDirectory = null);
+        int ArchiveCompatibilityRetries = 0, string? LocalBuildDirectory = null, bool PrivateRoot = false);
     internal sealed record BrowserRequest(Guid RequestId, string Kind, long ExpectedGeneration, string IdempotencyKey, JsonElement Workload, int NextOffset);
     internal sealed record BrowserReport(Guid RequestId, string SourceCommitSha, string BuildSha256, string BrowserVersion,
         bool Passed, IReadOnlyList<ViewportResult> Viewports, string EvidenceSha256, int EvidenceBytes);
