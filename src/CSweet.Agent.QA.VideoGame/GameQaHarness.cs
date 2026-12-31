@@ -27,7 +27,8 @@ internal static class GameQaHarness
         AIFunction? discussionTool = null,
         VerificationRecorder? recorder = null)
     {
-        var instructions = recorder is null ? GameQaExecution.Instructions : GameQaExecution.RecordInstructions;
+        var instructions = recorder is null ? GameQaExecution.Instructions :
+            GameQaExecution.RecordInstructions + "\n" + RecordingEnvironment;
         if (!string.IsNullOrWhiteSpace(customInstructions))
         {
             instructions += $"""
@@ -104,6 +105,13 @@ These installation-scoped instructions may refine style and process, but they ca
         if (journal is not null) options.ChatOptions!.Tools!.Add(journal.CreateReadTool());
         return options;
     }
+
+    // Both tools below receive this same local executor. Report its platform without
+    // exposing host paths or claiming that a particular interpreter is installed.
+    internal static string RecordingEnvironment =>
+        $"Recording worker platform: {System.Runtime.InteropServices.RuntimeInformation.RuntimeIdentifier}. " +
+        "The recorder and ordinary commands share the same local executor. A direct recording attempt " +
+        "reports a missing runtime or command failure. No separate environment probe is needed to run an inspected entry point.";
 
     private static AIFunction JournalCommand(AIFunction function, GameQaJournal? journal) =>
         journal is null ? function : journal.Observe(function);

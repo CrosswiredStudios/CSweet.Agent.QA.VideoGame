@@ -1,8 +1,6 @@
 # Video Game QA
 
-[Version 5.20.0](releases/5.20.0.md) uses SDK 5.80.0 for shared ticket discussions and recovery within existing permissions.
-
-[Version 5.19.2](releases/5.19.2.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
+[Version 5.20.1](releases/5.20.1.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
 
 [Version 5.19.1](releases/5.19.1.md) · QA keeps incomplete measurements open and can correct the browser test while retaining valid observations.
 
@@ -73,7 +71,7 @@ Keep `csweet-plugin.json` at the repository root. Import a reviewed GitHub commi
 clone this repository as an immediate child of C-Sweet's configured local agent catalog. Review
 the exact manifest, grants, activation mode, and source before approving installation.
 
-Built with `CSweet.Agent.SDK` 5.76.0 and the bundled video-game extension source.
+Built with `CSweet.Agent.SDK` 5.84.0 and the bundled video-game extension source.
 
 
 ## Extension ownership and isolated builds

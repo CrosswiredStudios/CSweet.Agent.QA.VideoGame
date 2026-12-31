@@ -13,7 +13,15 @@ namespace CSweet.Agent.QA.VideoGame.Tests;
 
 public sealed class BrowserRecoveryTests
 {
-    [LiveImageFact, Trait("Category","LiveModel")]
+    [Fact, Trait("Category","AgentHarness")]
+    public Task Missing_image_recovery_with_concurrent_directory_inspection_preserves_the_entire_turn() =>
+        RunRecoveryAsync(false, "local-image-inspection");
+
+    [Fact, Trait("Category","AgentHarness")]
+    public Task Missing_image_recovery_can_preserve_a_plan_before_repairing_the_fixture() =>
+        RunRecoveryAsync(false, "local-image-plan");
+
+    [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Synthetic_missing_image_recovery_uses_the_configured_model() =>
         RunRecoveryAsync(false, "local-image-live");
     private static readonly string[] ArchiveFeatures = [BrowserComputeReadiness.Feature,
@@ -195,6 +203,7 @@ public sealed class BrowserRecoveryTests
     [InlineData("local-vite-unavailable")]
     [InlineData("local-vite-static")]
     [InlineData("local-vite-final")]
+    [InlineData("local-vite-final-replay")]
     [InlineData("local-vite-final-gap")]
     public Task Clean_development_launch_requires_fresh_Chromium_evidence_on_the_assigned_commit(string scenario) =>
         RunRecoveryAsync(false, scenario);
@@ -645,10 +654,13 @@ public sealed class BrowserRecoveryTests
                 var launches = new List<LocalBrowserRun>();
                 var launchAudits = 0;
                 var reconciliations = 0;
-                string? unexpectedLaunchTurn = null;
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
                 var calls = 0;
+                runtime.RegisterCapability<ReadWorkItemCommentsRequest, WorkItemCommentPage>(WorkItemCapabilities.ReadComments,
+                    (_, _) => Task.FromResult(new WorkItemCommentPage([], 1, 20, false, 1)));
+                var recoveryTurns = new List<JsonElement>();
+                var observeRepair = scenario is "local-image-live" or "local-image-plan" or "local-image-inspection";
                 var commentScenario = scenario.StartsWith("local-comment-", StringComparison.Ordinal);
                 var summary = commentScenario ? File.ReadAllText(Path.Combine(AppContext.BaseDirectory,
                     "Fixtures", "prism-breaker-15-qa-summary.txt")) : "Independent Chromium run observed the candidate.";
@@ -685,6 +697,10 @@ public sealed class BrowserRecoveryTests
                     if (vite && request.GetRawText().Contains("Audit the proposed QA pass"))
                     {
                         launchAudits++;
+                        if (scenario == "local-vite-final-replay" && launchAudits == 1)
+                            return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
+                                assessments = criteria.Select(_ => new { supported = false, requiresJourney = false, reason = "Recheck the proposed verdict." })
+                            }) }));
                         Assert.False(failedLaunch);
                         Assert.Contains("http://127.0.0.1:49861/", request.GetRawText());
                         if (finalLaunch)
@@ -726,6 +742,16 @@ public sealed class BrowserRecoveryTests
                             assessments = criteria.Select((_, index) => new { supported = true, requiresJourney = scenario == "scenario-journey" || finalLaunch && index is 5 or 7, reason = "Recorded browser check" })
                         }) }));
                     var call = ++calls;
+                    if (observeRepair)
+                    {
+                        // The production contract requires both steps before validation. Start recovery
+                        // from a valid retained experiment, without specifying how to handle its failure.
+                        if (call == 1) return Tool("read_task_discussion", new { });
+                        if (call == 2) return Tool("save_qa_test_plan", new { markdown =
+                            "Check the clean page, then use a QA-created image as the negative control. " +
+                            "Compare the detector's reported URL with the request on this same build." });
+                        call -= 2;
+                    }
                     if (candidateBrowser && call == 1)
                     {
                         var probe = OperatingSystem.IsWindows()
@@ -753,11 +779,8 @@ public sealed class BrowserRecoveryTests
                         if (call == 2) return Tool("save_browser_test_script", new { script });
                         if (call == 3) return Tool("test_web_interactions", new {
                             testScriptPath = "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs" });
-                        // The execution boundary translates callback exceptions to generic blocked outcomes.
-                        // Retain the rejection so the test reports why this fixture needed another turn.
-                        if (call != 4)
-                            unexpectedLaunchTurn ??= request.GetProperty("messages").EnumerateArray().Last().ToString();
-                        Assert.Equal(4, call);
+                        // The live audit can ask for a correction within the production submission budget.
+                        // The retained report stays unchanged. A real gap must still fail the final outcome.
                         return Tool("submit_qa_report", new { previous!.Passed, previous.Summary,
                             previous.Findings, previous.Validations, previous.Criteria });
                     }
@@ -795,9 +818,11 @@ public sealed class BrowserRecoveryTests
                             (scenario != "local-image-restart" || recovering) && scenario != "local-image-unrelated")
                         {
                             Assert.Contains("retained QA test created an image", request.GetProperty("messages").ToString());
-                            if (scenario == "local-image-live") return LiveImageFactAttribute.DecideAsync(request, cancellation);
+                            if (observeRepair) return RecoverImageAsync(request, cancellation);
                             return Tool("repair_missing_test_image", new { });
                         }
+                        if (observeRepair && call > 4 && launches.Count < 3)
+                            return RecoverImageAsync(request, cancellation);
                         if (scenario == "local-image-unrelated" && call == 4)
                             return Tool("repair_missing_test_image", new { }); // refused
                         if (productError && call >= 5)
@@ -885,10 +910,35 @@ public sealed class BrowserRecoveryTests
                     }
                     return Tool("submit_qa_report", report);
 
+                    async Task<JsonElement> RecoverImageAsync(JsonElement request, CancellationToken cancellation)
+                    {
+                        // Preserve the full production exchange. The test stops at its observation bound
+                        // even if the production agent has additional iterations available.
+                        Assert.InRange(recoveryTurns.Count, 0, 3);
+                        JsonElement turn;
+                        if (scenario == "local-image-live")
+                            turn = await LiveImageFactAttribute.SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", cancellation);
+                        else if (scenario == "local-image-plan")
+                            turn = recoveryTurns.Count == 0
+                                ? await Tool("save_qa_test_plan", new { markdown = "Verify the failed negative control on the same build." })
+                                : await Tool("repair_missing_test_image", new { });
+                        else
+                            turn = JsonSerializer.SerializeToElement(new
+                            {
+                                role = "assistant",
+                                contents = new[]
+                                {
+                                    new { kind = "function_call", callId = "repair", name = "repair_missing_test_image", arguments = new { } },
+                                    new { kind = "function_call", callId = "inspect", name = "file_access_ls", arguments = new { } }
+                                }
+                            });
+                        recoveryTurns.Add(turn);
+                        return turn;
+                    }
                     Task<JsonElement> Tool(string name, object arguments) => Task.FromResult(JsonSerializer.SerializeToElement(new
                     {
                         role = "assistant",
-                        contents = new[] { new { kind = "function_call", callId = "local-" + call, name, arguments } }
+                        contents = new[] { new { kind = "function_call", callId = "local-" + calls, name, arguments } }
                     }, json));
                 });
                 var preferences = new Dictionary<string, JsonElement>
@@ -915,7 +965,12 @@ public sealed class BrowserRecoveryTests
                             entry => { using var stream = entry.Open(); return Convert.ToHexStringLower(SHA256.HashData(stream)); });
                         verifiedFiles = files.Count;
                         lockHash = files["package-lock.json"];
-                        if (run.VerifySetup) Assert.Contains("scripts/verify-setup.mjs", files.Keys);
+                        if (run.VerifySetup)
+                        {
+                            Assert.Contains("scripts/verify-setup.mjs", files.Keys);
+                            Assert.Contains("tsconfig.json", files.Keys);
+                            Assert.Contains("SETUP.md", files.Keys);
+                        }
                         Assert.Null(source.GetEntry("dist/index.html"));
                         if (scenario == "local-vite-unavailable") throw new InvalidOperationException("Cannot launch dev server.");
                     }
@@ -937,7 +992,9 @@ public sealed class BrowserRecoveryTests
                             setupText, 1, 0, 0, "http://127.0.0.1:49860/", true,
                             CandidateDigest: run.CandidateDigest, ProjectDirectory: finalLaunch ? "neon-breaker" : "fixture",
                             VerifiedSourceFiles: verifiedFiles,
-                            BrowserWebAudioAvailable: true, SetupCheck: run.VerifySetup
+                            BrowserWebAudioAvailable: true, TypeScriptBrowserCheck: run.VerifySetup
+                                ? "Project tsc --noEmit passed with the delivered tsconfig plus an isolated Canvas 2D, AudioContext and OfflineAudioContext type check. No application behavior was tested by this check."
+                                : null, SetupCheck: run.VerifySetup
                                 ? "node scripts/verify-setup.mjs exited 0 after build, before preview. Verified the recorded setup."
                                 : null);
                     if (probeRepair && run.Script?.Contains("offscreen target") == true)
@@ -1065,7 +1122,6 @@ public sealed class BrowserRecoveryTests
                     host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
                 }
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
-                Assert.True(unexpectedLaunchTurn is null, unexpectedLaunchTurn);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
                 if (scenario == "local-candidate-browser-missing")
@@ -1105,7 +1161,7 @@ public sealed class BrowserRecoveryTests
                         return;
                     }
                     if (scenario.EndsWith("-live")) Assert.InRange(launchAudits, 1, 3);
-                    else Assert.True(launchAudits == (failedLaunch ? 0 : 1), $"Observed {launchAudits} audits. {verdict.Summary}");
+                    else Assert.True(launchAudits == (failedLaunch ? 0 : scenario == "local-vite-final-replay" ? 2 : 1), $"Observed {launchAudits} audits. {verdict.Summary}");
                 }
                 if (renamed) Assert.Equal(1, correctionReviews);
                 if (mixedProbe && repairFails)
@@ -1174,10 +1230,16 @@ public sealed class BrowserRecoveryTests
                 Assert.Equal(scenario is "local-comment-shorten" or "local-comment-rejected-twice" or
                     "local-comment-interrupted" or "local-comment-legacy-retry" ? 2 : 1, comments);
                 if (scenario == "local-report-finalization") Assert.InRange(calls, GameQaHarness.MaximumIterationsPerRequest, GameQaHarness.MaximumIterationsPerRequest + 3);
+                else if (observeRepair)
+                {
+                    LiveImageFactAttribute.AssertOneRepair(recoveryTurns);
+                    Assert.Equal(6 + recoveryTurns.Count, calls);
+                    Assert.StartsWith("await provideTestImage('", launches.Last().Script);
+                }
                 else if (image) Assert.Equal(recovering ? 3 : 5, calls);
                 else if (consoleControl) Assert.Equal(productError ? 5 : 4, calls);
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : mixedProbe ? 11 : 10, calls);
-                else if (finalLaunch) Assert.Equal(4, calls);
+                else if (finalLaunch) Assert.True(launchAudits > 0);
                 else if (scenario == "local-vite-live") Assert.InRange(calls, 2, 5);
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
@@ -1519,6 +1581,8 @@ public sealed class BrowserRecoveryTests
                     using (var setup = new StreamWriter(archive.CreateEntry("SETUP.md").Open())) setup.Write(setupText);
                     if (finalLaunch)
                     {
+                        using (var config = new StreamWriter(archive.CreateEntry("tsconfig.json").Open()))
+                            config.Write("""{"compilerOptions":{"lib":["ES2022","DOM"],"noEmit":true}}""");
                         using var check = new StreamWriter(archive.CreateEntry("scripts/verify-setup.mjs").Open());
                         check.Write("import { access } from 'node:fs/promises'; await access('SETUP.md');");
                     }

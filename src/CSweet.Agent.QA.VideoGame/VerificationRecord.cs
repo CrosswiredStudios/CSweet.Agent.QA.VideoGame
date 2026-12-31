@@ -17,7 +17,8 @@ internal sealed record VerificationRecord(string Source, Guid Attempt, string Co
     internal const string Instructions = """
         You are the author of a versioned QA deliverable. When the assignment asks for a harness-generated record,
         run its committed entry point directly with run_verification_record instead of execute_workspace_command.
-        Use a single verification command without shell wrappers, pipes or hand-written measurements. Only select
+        A supplied command is already in the recording worker's syntax. Keep its relative path and arguments
+        intact. The recording tool supplies the shell. Use a single command without shell wrappers or pipes. Only select
         output intended for this ticket's readers. Never include credentials, environment dumps or unrelated files.
         For a single named verifier, read the ticket discussion and inspect the entry point for safety.
         Use the approved assignment as your plan. When the scope is clear, proceed directly to the recording tool.
@@ -72,7 +73,7 @@ internal sealed class VerificationRecorder(GameQaJournal journal, Guid attempt, 
             {
                 if (Record is not null) return Result(Record);
                 Attempted = true;
-                if (string.IsNullOrWhiteSpace(command) || command.Length > 1600 ||
+                if (string.IsNullOrWhiteSpace(command) || command.Length > 1600 || StartsShell(command) ||
                     command.IndexOfAny(['\r', '\n', ';', '|', '&', '>', '<']) >= 0)
                     return "Run one direct verification command without chaining or redirection. No record was saved.";
                 var run = await shell.RunAsync(command, token);
@@ -95,7 +96,18 @@ internal sealed class VerificationRecorder(GameQaJournal journal, Guid attempt, 
             }
             finally { gate.Release(); }
         }, "run_verification_record", "Run the assigned harness once to attach its full stdout to this versioned QA artifact. " +
-            "Use the committed verification command directly. A repeat returns the saved record for this attempt.");
+            "Pass the assigned command verbatim, including its relative path. The tool already runs it in the worker shell. " +
+            "Do not prepend another shell executable or flags. A repeat returns the saved record for this attempt.");
+
+    // This is a direct-entry policy. Execution isolation remains the responsibility
+    // of the authorized workspace executor.
+    private static bool StartsShell(string command)
+    {
+        var token = command.Split((char[]?)null,2,StringSplitOptions.RemoveEmptyEntries)[0].Trim('"','\'');
+        var executable = token.Replace('\\','/').Split('/')[^1].ToLowerInvariant();
+        if (executable.EndsWith(".exe",StringComparison.Ordinal)) executable=executable[..^4];
+        return executable is "pwsh" or "powershell" or "cmd" or "sh" or "bash" or "zsh";
+    }
 
     private static string Result(VerificationRecord record) =>
         $"Captured {record.Command} at {record.ObservedAt:O}, exit 0, stdout SHA-256 {record.Sha256}. " +
