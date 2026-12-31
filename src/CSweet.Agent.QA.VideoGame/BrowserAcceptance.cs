@@ -24,7 +24,7 @@ internal static class BrowserAcceptance
             ? "This ticket declares no browser verification; do not fail or block it for missing browser evidence." : "";
         var declared = WorkItemVerifications.BrowserSmoke(planning);
         var widths = declared?.ViewportWidths is { Count: > 0 } w ? w : [1280];
-        return $"Browser verification is required: run test_web_build on the built output with viewportWidths {JsonSerializer.Serialize(widths)} " +
+        return $"Browser verification is required: run test_web_build on the delivered site with viewportWidths {JsonSerializer.Serialize(widths)} " +
             $"and requireWebGl {(declared?.RequireWebGl == true ? "true" : "false")}" + (CanvasRequired(planning) ? "; every viewport must show a canvas." : ".");
     }
 
@@ -40,7 +40,7 @@ internal static class BrowserAcceptance
             ? "Live interaction evidence is required for these acceptance criteria only (zero-based index: text): " +
               string.Join("; ", policy.InteractionCriteria.Select(i => $"{i}: {criteria[i]}")) +
               (assessed ? ". The exact-build scenario assessment is retained. Reuse it. " :
-              ". First call run_scenario_contract to check the shared scenarios and submitted observations on this build. ") +
+              ". Use run_scenario_contract for a supplied shared scenario contract or submitted scenario observations. For a site without that contract, measure the declared behavior directly. ") +
               QaScenarioAssessment.VerdictGuidance + " Use independent test_web_interactions for every ordered journey and to " +
               "settle a declared criterion the scenario checks do not really measure; cite it (check(name, satisfied, evidence, { criterion: index })). " +
               GameQaInteractionTesting.ProbeGuidance + " For other focused criteria use the build, tests, source and smoke result."

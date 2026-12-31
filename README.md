@@ -1,5 +1,7 @@
 # Video Game QA
 
+[Version 5.20.2](releases/5.20.2.md) · Browser test drafts stay in the private journal across saves and restarts. QA can verify a directly served site without changing the build.
+
 [Version 5.20.1](releases/5.20.1.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
 
 [Version 5.19.1](releases/5.19.1.md) · QA keeps incomplete measurements open and can correct the browser test while retaining valid observations.
@@ -276,10 +278,10 @@ Chromium acceptance, in addition to the .NET tests and self-test.
 
 ## Browser draft continuation (5.3.1)
 
-`save_browser_test_script` durably saves a content-addressed untracked test draft and returns its
-path. Source-bound drafts are restored after workspace replacement. Small legacy `qa/*.js`,
-`*.cjs` and `*.mjs` heredoc drafts can also be recovered as text from the integrity-checked command
-journal; no shell command is replayed and original source paths cannot be overwritten. This avoids
+`save_browser_test_script` saves a content-addressed journal entry. Pass the returned path directly to
+`test_web_interactions`. No script file is placed in the build. A fresh worker can read the same private
+entry. Separate compute can also recover bounded legacy drafts as text from authorized command records.
+QA never replays the shell command or replaces a source file. This avoids
 reconstructing test scripts after every compute handoff and false shell-policy matches on event
 names such as `shutdown`. Generic writes and host-process commands remain restricted.
 

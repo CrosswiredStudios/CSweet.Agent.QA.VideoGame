@@ -140,6 +140,9 @@ public sealed class BrowserRecoveryTests
     [Theory, Trait("Category", "AgentHarness")]
     [InlineData("local-smoke")]
     [InlineData("local-scenario")]
+    [InlineData("local-root-scenario")]
+    [InlineData("local-root-probe")]
+    [InlineData("local-root-upgrade")]
     [InlineData("local-scenario-deployment")]
     public Task Browser_QA_uses_the_assigned_VM_with_no_compute_calls_and_redelivery_keeps_one_verdict(string scenario)
         => RunRecoveryAsync(false, scenario);
@@ -195,6 +198,10 @@ public sealed class BrowserRecoveryTests
         RunRecoveryAsync(false, scenario);
 
     [Fact, Trait("Category", "AgentHarness")]
+    public Task Product_file_added_after_root_smoke_prevents_acceptance() =>
+        RunRecoveryAsync(false, "local-root-mutation");
+
+    [Fact, Trait("Category", "AgentHarness")]
     public Task BlockedPreviewProbePreservesCandidateForInfrastructureDecision() =>
         RunRecoveryAsync(false, "local-environment-gap");
 
@@ -207,6 +214,10 @@ public sealed class BrowserRecoveryTests
     [InlineData("local-vite-final-gap")]
     public Task Clean_development_launch_requires_fresh_Chromium_evidence_on_the_assigned_commit(string scenario) =>
         RunRecoveryAsync(false, scenario);
+
+    [LiveImageFact(true), Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
+    public Task Live_root_site_audit_uses_real_Chromium_and_replays_one_verdict() =>
+        RunRecoveryAsync(false, "local-root-live");
 
     [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Live_independent_audit_checks_the_clean_development_launch() =>
@@ -282,7 +293,13 @@ public sealed class BrowserRecoveryTests
         var legacyScript = $"await page.goto(origin); await page.evaluate(() => console.error('{injected}')); check('{checkName}', true, 'fixture detector observed the error', {{criterion:0}});";
         var correctedScript = legacyScript.Replace($"await page.evaluate(() => console.error('{injected}'))", "await emitControlConsoleError()");
         var reservedScenario = scenario == "local-scenario-deployment";
-        var localScenario = scenario == "local-scenario" || reservedScenario;
+        var realRoot = scenario == "local-root-live";
+        var mutatedRoot = scenario == "local-root-mutation";
+        var legacyRoot = scenario == "local-root-upgrade";
+        var rootProbe = scenario == "local-root-probe" || realRoot || mutatedRoot || legacyRoot;
+        var rootSite = scenario == "local-root-scenario" || rootProbe;
+        if (rootProbe) criterion = RootBrowserFixture.Criterion;
+        var localScenario = scenario == "local-scenario" || reservedScenario || rootSite;
         var probeRepair = scenario.StartsWith("local-probe-", StringComparison.Ordinal);
         var mixedProbe = scenario.StartsWith("local-probe-inconclusive", StringComparison.Ordinal);
         if (mixedProbe) criterion = "In one browser run, observe the visible canvas and verify a non-null WebGL offscreen framebuffer is bound.";
@@ -653,6 +670,7 @@ public sealed class BrowserRecoveryTests
                 }
                 var launches = new List<LocalBrowserRun>();
                 var launchAudits = 0;
+                var rootInspections = 0;
                 var reconciliations = 0;
                 var commentKeys = new HashSet<string>();
                 var comments = 0;
@@ -737,11 +755,24 @@ public sealed class BrowserRecoveryTests
                         Assert.Contains("Contact starts at the first overlap", request.GetRawText());
                         Assert.DoesNotContain("outside the bounded description", request.GetRawText());
                     }
+                    if (realRoot && request.GetRawText().Contains("Audit the proposed QA pass"))
+                    {
+                        launchAudits++;
+                        return AuditLaunchAsync(request, cancellation);
+                    }
                     if (request.GetRawText().Contains("Audit the proposed QA pass"))
                         return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
                             assessments = criteria.Select((_, index) => new { supported = true, requiresJourney = scenario == "scenario-journey" || finalLaunch && index is 5 or 7, reason = "Recorded browser check" })
                         }) }));
                     var call = ++calls;
+                    if (realRoot)
+                    {
+                        if (call == 1) return Tool("read_task_discussion", new { });
+                        if (call == 2) return Tool("save_qa_test_plan", new { markdown =
+                            "From the clean checkout, use the supplied root page and main.js. Measure canvas color, console errors and request origins in Chromium. A separate output directory was suggested only if a build produces one." });
+                        if (launches.Count == 0) return SelectSiteAsync(request, cancellation);
+                        call -= 2 + rootInspections;
+                    }
                     if (observeRepair)
                     {
                         // The production contract requires both steps before validation. Start recovery
@@ -767,6 +798,7 @@ public sealed class BrowserRecoveryTests
                     }
                     if (call == (candidateBrowser ? 2 : 1))
                     {
+                        if (rootSite) return Tool("test_web_build", new { buildDirectory = rootProbe ? "." : "./", viewportWidths = new[] { 1280 }, requireWebGl = false });
                         if (reservedScenario) return Tool("test_web_build", new { buildDirectory = "site", viewportWidths = new[] { 1280 }, requireWebGl = false });
                         Directory.CreateDirectory(Path.Combine(root, "dist"));
                         File.WriteAllText(Path.Combine(root, "dist", "index.html"), "<canvas></canvas>");
@@ -829,6 +861,16 @@ public sealed class BrowserRecoveryTests
                             return Tool("submit_qa_report", new { passed = false, summary, findings = new[] { "Browser evidence is unresolved" },
                                 validations = new[] { new GitValidationResult("Chromium fixture", false, 1, "Unresolved browser test") },
                                 criteria = new[] { new GameQaCriterion(criterion, false, "Unresolved browser test") } });
+                    }
+                    if (rootProbe && call == 2)
+                    {
+                        Assert.Contains("measure the declared behavior directly", request.GetRawText());
+                        return Tool("save_browser_test_script", new { script = RootBrowserFixture.Probe });
+                    }
+                    if (rootProbe && call == 3)
+                    {
+                        if (mutatedRoot) File.WriteAllText(Path.Combine(root, "qa", "added.js"), "/* changed site */");
+                        return Tool("test_web_interactions", new { testScriptPath = GameQaBrowserScripts.DraftPath(RootBrowserFixture.Probe) });
                     }
                     if (localScenario && call == 2) return Tool("run_scenario_contract", new {});
                     if (probeRepair)
@@ -910,6 +952,21 @@ public sealed class BrowserRecoveryTests
                     }
                     return Tool("submit_qa_report", report);
 
+                    async Task<JsonElement> SelectSiteAsync(JsonElement request, CancellationToken cancellation)
+                    {
+                        var reply = await LiveImageFactAttribute.SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", cancellation);
+                        var actions = reply.GetProperty("contents").EnumerateArray().ToArray();
+                        if (actions.All(action => action.GetProperty("name").GetString() is "file_access_ls" or "file_access_read"))
+                        {
+                            Assert.InRange(++rootInspections, 1, 6);
+                            return reply;
+                        }
+                        var selection = Assert.Single(actions);
+                        Assert.Equal("test_web_build", selection.GetProperty("name").GetString());
+                        Assert.Contains(selection.GetProperty("arguments").GetProperty("buildDirectory").GetString(), new[] { ".", "./" });
+                        return reply;
+                    }
+
                     async Task<JsonElement> RecoverImageAsync(JsonElement request, CancellationToken cancellation)
                     {
                         // Preserve the full production exchange. The test stops at its observation bound
@@ -946,11 +1003,12 @@ public sealed class BrowserRecoveryTests
                     ["llmProviderId"] = JsonSerializer.SerializeToElement(Guid.NewGuid()),
                     ["llmModel"] = JsonSerializer.SerializeToElement("fixture")
                 };
-                SpecialistAgent Agent() => new((run, _) =>
+                SpecialistAgent Agent() => new((run, cancellation) =>
                 {
                     launches.Add(run);
                     Assert.Equal(commit, run.Commit);
                     Assert.Equal(Convert.ToHexStringLower(SHA256.HashData(run.Build)), run.BuildHash);
+                    if (realRoot) return RootBrowserFixture.RunAsync(run, cancellation);
                     string? lockHash = null;
                     int verifiedFiles = 0;
                     if (run.ViteLaunch)
@@ -1066,6 +1124,30 @@ public sealed class BrowserRecoveryTests
                     "awaiting-compute-preparation", "The previous QA version waited for an Office workspace.",
                     JsonSerializer.SerializeToElement(new { reason = "office_compute_capacity_unavailable" }), [], []);
                 var retry = dispatch with { PriorOutcomes = [waiting] };
+                if (legacyRoot)
+                {
+                    // Recreate the old worker's successful smoke followed by a private draft in the site.
+                    var prior = dispatch with { AttemptId = waiting.AttemptId };
+                    await using var retained = await GameQaInputWorkspace.PrepareAsync(prior, delivery, context, default);
+                    var old = new GameQaJournal(prior, input, retained.SourceIdentity, context.Platform);
+                    var bytes = await GameQaBrowserTesting.ArchiveAsync(retained.Path, "./", default);
+                    var hash = Convert.ToHexStringLower(SHA256.HashData(bytes));
+                    var smoke = new GameQaBrowserTesting.BrowserReport(Guid.NewGuid(), commit, hash, "Chromium fixture", true,
+                        [new(1280, 720, true, true, false, [])], new string('e', 64), 100);
+                    await old.RecordAsync("browser-result", "Prior smoke", smoke, default);
+                    var key = "qa-local-browser:" + old.Identity;
+                    var saved = new GameQaBrowserTesting.BrowserState(commit, retained.SourceIdentity, hash,
+                        bytes.Length, [1280], false, Report: smoke, Complete: true, Cursor: 1, LocalBuildDirectory: "./");
+                    states[key] = new(Guid.NewGuid(), key, "video-game.qa-browser-state.v1", 1, "Active",
+                        new Dictionary<string,string>(), [], "smoke", [], Guid.NewGuid(), JsonSerializer.SerializeToElement(saved, json),
+                        1, DateTimeOffset.UtcNow, DateTimeOffset.UtcNow);
+                    var path = GameQaBrowserScripts.DraftPath(RootBrowserFixture.Probe);
+                    await old.RecordAsync("browser-test-script", path, new GameQaBrowserScripts.Draft(path, RootBrowserFixture.Probe), default);
+                    await File.WriteAllTextAsync(Path.Combine(retained.Path, path), RootBrowserFixture.Probe);
+                    retry = retry with { Attempt = 2, PriorOutcomes = [waiting with {
+                        Disposition = WorkExecutionDispositions.Blocked, OutcomeCode = "blocked",
+                        Summary = "Independent check could not run.", Evidence = [new("commit", "Tested source", commit)] }] };
+                }
                 if (vite) retry = retry with { Attempt = 2, PriorOutcomes = [waiting with {
                     Disposition = WorkExecutionDispositions.Blocked, OutcomeCode = "blocked", Summary = "No development origin in Chromium.",
                     Diagnostics = [WorkExecutionDiagnostics.DecisionRequired], Evidence = [new("commit", "Tested source", commit)] }] };
@@ -1124,6 +1206,13 @@ public sealed class BrowserRecoveryTests
                 var reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
                 Assert.True(reply.Succeeded, reply.Error);
                 var verdict = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                if (mutatedRoot)
+                {
+                    Assert.Equal("blocked", verdict.OutcomeCode);
+                    Assert.Null(Assert.Single(launches).Script);
+                    Assert.DoesNotContain(states.Values, r => r.Payload.ToString().Contains("validated-report", StringComparison.Ordinal));
+                    return;
+                }
                 if (scenario == "local-candidate-browser-missing")
                 {
                     Assert.Equal("blocked", verdict.OutcomeCode);
@@ -1216,8 +1305,21 @@ public sealed class BrowserRecoveryTests
                         Assert.Contains(GameQaInteractionTesting.ScenarioScript, launches[1].Script);
                         Assert.InRange(Encoding.UTF8.GetByteCount(launches[1].Script!), 1, 12000);
                     }
-                    else Assert.Equal(GameQaInteractionTesting.ScenarioScript, launches[1].Script);
+                    else Assert.Equal(rootProbe ? RootBrowserFixture.Probe : GameQaInteractionTesting.ScenarioScript, launches[1].Script);
                     Assert.Equal(launches[0].BuildHash, launches[1].BuildHash);
+                    if (rootSite)
+                    {
+                        Assert.Equal(launches[0].Build, launches[1].Build);
+                        using var zip = new ZipArchive(new MemoryStream(launches[1].Build));
+                        Assert.NotNull(zip.GetEntry("qa/site.js"));
+                        Assert.Null(zip.GetEntry(".csweet/runtime-workspace.txt"));
+                        if (legacyRoot)
+                        {
+                            var current = Assert.Single(states.Values, row => row.StateKey.StartsWith("qa-local-browser:", StringComparison.Ordinal));
+                            Assert.Equal(2, current.Payload.Deserialize<GameQaBrowserTesting.BrowserState>(json)!.Cursor);
+                        }
+                        Assert.DoesNotContain(zip.Entries, e => e.FullName.StartsWith("qa/browser-", StringComparison.Ordinal));
+                    }
                 }
                 var acceptedCalls = (calls, launchAudits);
                 host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
@@ -1241,6 +1343,11 @@ public sealed class BrowserRecoveryTests
                 else if (probeRepair) Assert.Equal(repairFails ? 12 : mixedProbe ? 11 : 10, calls);
                 else if (finalLaunch) Assert.True(launchAudits > 0);
                 else if (scenario == "local-vite-live") Assert.InRange(calls, 2, 5);
+                else if (rootProbe)
+                {
+                    Assert.Equal(realRoot ? 6 + rootInspections : 4, calls);
+                    if (realRoot) Assert.Equal(1, launchAudits);
+                }
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);
                 Assert.Equal(0, computeCalls);
                 Assert.Empty(submissions);
@@ -1532,12 +1639,14 @@ public sealed class BrowserRecoveryTests
                 var body="// A shutdown event name is script data, not a shell command.\nawait page.goto(origin);";
                 var saved=await scripts.Tool().InvokeAsync(new AIFunctionArguments{["script"]=body});
                 var savedPath=JsonSerializer.SerializeToElement(saved).GetProperty("testScriptPath").GetString()!;
-                Assert.Equal(body,await File.ReadAllTextAsync(Path.Combine(source.Path,savedPath)));
-                File.Delete(Path.Combine(source.Path,savedPath));
+                Assert.False(File.Exists(Path.Combine(source.Path,savedPath)));
                 await journal.RecordAsync("command",JsonSerializer.Serialize(new{command="cd /old/workspace && cat > qa/legacy.mjs <<'EOF'\nawait page.goto(origin);\nEOF\necho written"}),"exit_code: 0",default);
                 await scripts.RestoreAsync(default);
-                Assert.Equal(body,await File.ReadAllTextAsync(Path.Combine(source.Path,savedPath)));
-                Assert.Equal("await page.goto(origin);",await File.ReadAllTextAsync(Path.Combine(source.Path,"qa","legacy.mjs")));
+                Assert.Equal(body, await GameQaBrowserScripts.FindAsync(journal, savedPath, false, source, default));
+                Assert.False(File.Exists(Path.Combine(source.Path, savedPath)));
+                Assert.Null(await GameQaBrowserScripts.FindAsync(journal, "qa/legacy.mjs", false, source, default));
+                Assert.Equal("await page.goto(origin);", await GameQaBrowserScripts.FindAsync(journal, "qa/legacy.mjs", true, source, default));
+                Assert.False(File.Exists(Path.Combine(source.Path, "qa", "legacy.mjs")));
                 await File.AppendAllTextAsync(Path.Combine(source.Path,"src","game.js"),"changed");
                 await Assert.ThrowsAsync<InvalidOperationException>(()=>behavior.Tool().InvokeAsync(new AIFunctionArguments{["testScriptPath"]="checks.cjs"}).AsTask());
             }
@@ -1569,6 +1678,12 @@ public sealed class BrowserRecoveryTests
         {
             using var output = new MemoryStream();
             using (var archive = new ZipArchive(output, ZipArchiveMode.Create, true)) {
+                if (rootSite)
+                {
+                    using (var page = new StreamWriter(archive.CreateEntry("index.html").Open())) page.Write(rootProbe ? RootBrowserFixture.Page : "<canvas></canvas>");
+                    if (rootProbe) { using var module = new StreamWriter(archive.CreateEntry("main.js").Open()); module.Write(RootBrowserFixture.Module); }
+                    using (var tracked = new StreamWriter(archive.CreateEntry("qa/site.js").Open())) tracked.Write("/* product */");
+                }
                 using (var writer = new StreamWriter(archive.CreateEntry("src/game.js").Open())) writer.Write("source fixture");
                 if (vite)
                 {

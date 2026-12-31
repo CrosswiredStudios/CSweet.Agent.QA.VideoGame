@@ -7,8 +7,13 @@ namespace CSweet.Agent.QA.VideoGame.Tests;
 // conversation and tools. The harness scripts setup and final reporting around the live recovery turns.
 public sealed class LiveImageFactAttribute : FactAttribute
 {
-    public LiveImageFactAttribute()
+    public LiveImageFactAttribute() : this(false) { }
+
+    public LiveImageFactAttribute(bool requiresBrowser)
     {
+        if (requiresBrowser && (!File.Exists(Environment.GetEnvironmentVariable("CHROMIUM_PATH")) ||
+                                !Directory.Exists(Environment.GetEnvironmentVariable("CSWEET_QA_PLAYWRIGHT"))))
+            Skip = "Set CHROMIUM_PATH and CSWEET_QA_PLAYWRIGHT to use real Chromium for the synthetic QA fixture.";
         if (string.IsNullOrWhiteSpace(Environment.GetEnvironmentVariable("CSWEET_QA_IMAGE_LIVE_URL")))
             Skip = "Set CSWEET_QA_IMAGE_LIVE_URL and CSWEET_QA_IMAGE_LIVE_MODEL for synthetic live inference.";
     }
