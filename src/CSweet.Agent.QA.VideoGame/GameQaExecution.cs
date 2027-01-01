@@ -126,7 +126,7 @@ public sealed partial class SpecialistAgent
             var provider = Settings.GetGuid("llmProviderId") ?? throw new InvalidOperationException("Configure an approved QA provider.");
             var model = Settings.GetString("llmModel");
             if (string.IsNullOrWhiteSpace(model)) throw new InvalidOperationException("Configure an approved QA model.");
-            await using var shell = GameQaHarness.CreateShell(path, workerBrowser);
+            await using var shell = GameQaHarness.CreateShell(path, workerBrowser, denyWorkspaceCommands);
             var client = context.CreateChatClient(new AgentLlmSelection(provider, model));
             await interactions.ReviewCorrectionsAsync(client, token);
             var workingNote = new GameQaWorkingNote(journal, context.Platform);
