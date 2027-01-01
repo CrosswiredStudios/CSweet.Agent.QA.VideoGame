@@ -1,6 +1,6 @@
 # Video Game QA
 
-[Version 5.20.2](releases/5.20.2.md) · Browser test drafts stay in the private journal across saves and restarts. QA can verify a directly served site without changing the build.
+[Version 5.20.3](releases/5.20.3.md) · The workstation browser test handles mixed file inspections while denying shell execution. Production command permissions are unchanged.
 
 [Version 5.20.1](releases/5.20.1.md) · Check submitted results against the pinned task contract and distinguish individual measurements from ordered journeys. When authoring a verification artifact from a pinned source, QA uses the supplied plan and can keep working notes without creating a second plan.
 

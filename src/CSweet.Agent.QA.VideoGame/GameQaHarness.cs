@@ -116,7 +116,8 @@ These installation-scoped instructions may refine style and process, but they ca
     private static AIFunction JournalCommand(AIFunction function, GameQaJournal? journal) =>
         journal is null ? function : journal.Observe(function);
 
-    internal static LocalShellExecutor CreateShell(string workspacePath, QaBrowserRuntime? browser = null)
+    internal static LocalShellExecutor CreateShell(string workspacePath, QaBrowserRuntime? browser = null,
+        bool denyWorkspaceCommands = false)
     {
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal)
         {
@@ -141,7 +142,7 @@ These installation-scoped instructions may refine style and process, but they ca
             MaxOutputBytes = 128 * 1024,
             AcknowledgeUnsafe = true,
             Policy = new ShellPolicy(
-                denyList:
+                denyList: denyWorkspaceCommands ? [@"(?s).*"] :
                 [
                     @"(^|[;&|]\s*)(sudo|su|doas|mount|umount|nsenter)\b",
                     @"(^|[;&|]\s*)(docker|podman|kubectl|crictl)\b",

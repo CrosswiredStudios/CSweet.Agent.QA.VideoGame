@@ -219,6 +219,14 @@ public sealed class BrowserRecoveryTests
     public Task Live_root_site_audit_uses_real_Chromium_and_replays_one_verdict() =>
         RunRecoveryAsync(false, "local-root-live");
 
+    [Fact, Trait("Category", "AgentHarness")]
+    public Task Mixed_root_inspection_can_recover_from_a_denied_command_and_replay_one_verdict() =>
+        RunRecoveryAsync(false, "local-root-inspection");
+
+    [Fact, Trait("Category", "AgentHarness")]
+    public Task Root_site_planning_and_inspection_can_share_one_turn_before_verification() =>
+        RunRecoveryAsync(false, "local-root-planning");
+
     [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Live_independent_audit_checks_the_clean_development_launch() =>
         RunRecoveryAsync(false, "local-vite-live");
@@ -294,9 +302,11 @@ public sealed class BrowserRecoveryTests
         var correctedScript = legacyScript.Replace($"await page.evaluate(() => console.error('{injected}'))", "await emitControlConsoleError()");
         var reservedScenario = scenario == "local-scenario-deployment";
         var realRoot = scenario == "local-root-live";
+        var mixedInspection = scenario is "local-root-inspection" or "local-root-planning";
+        var selectRoot = realRoot || mixedInspection;
         var mutatedRoot = scenario == "local-root-mutation";
         var legacyRoot = scenario == "local-root-upgrade";
-        var rootProbe = scenario == "local-root-probe" || realRoot || mutatedRoot || legacyRoot;
+        var rootProbe = scenario == "local-root-probe" || selectRoot || mutatedRoot || legacyRoot;
         var rootSite = scenario == "local-root-scenario" || rootProbe;
         if (rootProbe) criterion = RootBrowserFixture.Criterion;
         var localScenario = scenario == "local-scenario" || reservedScenario || rootSite;
@@ -765,7 +775,7 @@ public sealed class BrowserRecoveryTests
                             assessments = criteria.Select((_, index) => new { supported = true, requiresJourney = scenario == "scenario-journey" || finalLaunch && index is 5 or 7, reason = "Recorded browser check" })
                         }) }));
                     var call = ++calls;
-                    if (realRoot)
+                    if (selectRoot)
                     {
                         if (call == 1) return Tool("read_task_discussion", new { });
                         if (call == 2) return Tool("save_qa_test_plan", new { markdown =
@@ -954,15 +964,49 @@ public sealed class BrowserRecoveryTests
 
                     async Task<JsonElement> SelectSiteAsync(JsonElement request, CancellationToken cancellation)
                     {
-                        var reply = await LiveImageFactAttribute.SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", cancellation);
+                        JsonElement reply;
+                        if (mixedInspection)
+                        {
+                            if (rootInspections == 0)
+                                reply = RootBrowserFixture.Inspection(scenario == "local-root-planning");
+                            else
+                            {
+                                var results = request.GetProperty("messages").EnumerateArray().Last()
+                                    .GetProperty("contents").EnumerateArray().ToDictionary(
+                                        part => part.GetProperty("callId").GetString()!, part => part.GetProperty("result"));
+                                Assert.Contains(results["list"].EnumerateArray(), file => file.GetProperty("name").GetString() == "index.html");
+                                if (scenario == "local-root-inspection")
+                                    Assert.Contains("rejected by policy", results["inspect"].GetString());
+                                else
+                                    Assert.True(results.ContainsKey("plan"));
+                                reply = await Tool("test_web_build", new { buildDirectory = ".", viewportWidths = new[] { 1280 }, requireWebGl = false });
+                            }
+                        }
+                        else
+                        {
+                            var capture = Environment.GetEnvironmentVariable("CSWEET_QA_ROOT_CAPTURE");
+                            reply = await LiveImageFactAttribute.SelectAsync(request, "CSWEET_QA_IMAGE_LIVE", cancellation,
+                                string.IsNullOrWhiteSpace(capture) ? null : $"{capture}-{calls}");
+                        }
                         var actions = reply.GetProperty("contents").EnumerateArray().ToArray();
-                        if (actions.All(action => action.GetProperty("name").GetString() is "file_access_ls" or "file_access_read"))
+                        // The workstation has no Office sandbox. The shell rejects every command
+                        // before execution. File reads and the actual browser selection still run.
+                        var launchesRequested = actions.Where(action => action.GetProperty("name").GetString()
+                            is "test_web_build").ToArray();
+                        // Limit this observation to site selection. Planning and inspection are
+                        // independent of the launch. No other browser action or submission is safe here.
+                        foreach (var action in actions.Except(launchesRequested))
+                            Assert.True(action.GetProperty("name").GetString() is
+                                "file_access_ls" or "file_access_read" or "file_access_read_lines" or "file_access_grep"
+                                or "todos_add" or "todos_complete" or "todos_remove" or "todos_get_remaining" or "todos_get_all"
+                                or "read_task_discussion" or "read_qa_evidence" or "save_qa_working_note" or "save_qa_test_plan"
+                                or "execute_workspace_command", "Unexpected action before root site verification.");
+                        if (launchesRequested.Length == 0)
                         {
                             Assert.InRange(++rootInspections, 1, 6);
                             return reply;
                         }
-                        var selection = Assert.Single(actions);
-                        Assert.Equal("test_web_build", selection.GetProperty("name").GetString());
+                        var selection = Assert.Single(launchesRequested);
                         Assert.Contains(selection.GetProperty("arguments").GetProperty("buildDirectory").GetString(), new[] { ".", "./" });
                         return reply;
                     }
@@ -1116,7 +1160,8 @@ public sealed class BrowserRecoveryTests
                         }
                     }
                     return Task.FromResult(new LocalBrowserResult(buffer.ToArray()));
-                }, candidateBrowser ? () => QaBrowserRuntime.Discover(browserFixture) : null);
+                }, candidateBrowser ? () => QaBrowserRuntime.Discover(browserFixture) : null,
+                    denyWorkspaceCommands: selectRoot);
                 var host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
                 var configured = await host.ApplyConfigurationAsync(new(installation, "1", preferences, [.. preferences.Keys], 1, digest));
                 Assert.True(configured.Succeeded, configured.Error);
@@ -1345,7 +1390,8 @@ public sealed class BrowserRecoveryTests
                 else if (scenario == "local-vite-live") Assert.InRange(calls, 2, 5);
                 else if (rootProbe)
                 {
-                    Assert.Equal(realRoot ? 6 + rootInspections : 4, calls);
+                    Assert.Equal(selectRoot ? 6 + rootInspections : 4, calls);
+                    if (mixedInspection) Assert.Equal(1, rootInspections);
                     if (realRoot) Assert.Equal(1, launchAudits);
                 }
                 else Assert.Equal(localScenario || candidateBrowser ? 3 : 2, calls);

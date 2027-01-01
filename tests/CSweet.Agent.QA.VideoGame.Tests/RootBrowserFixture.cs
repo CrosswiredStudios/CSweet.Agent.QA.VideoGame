@@ -7,6 +7,26 @@ namespace CSweet.Agent.QA.VideoGame.Tests;
 // Only the fixed synthetic fixture runs locally. No model-authored code is executed on the host.
 internal static class RootBrowserFixture
 {
+    // Captured tool selection from the synthetic site trial, with local call identifiers.
+    internal static JsonElement Inspection(bool planning) => JsonSerializer.SerializeToElement(new
+    {
+        role = "assistant",
+        contents = new object[]
+        {
+            new { kind = "function_call", callId = "list", name = "file_access_ls", arguments = new { } },
+            planning ? new { kind = "function_call", callId = "plan", name = "todos_add",
+                arguments = new { todos = new[]
+                {
+                    new { title = "Inspect snapshot files", description = "List root and read index.html / main.js if present" },
+                    new { title = "Run web build smoke at 1280", description = "test_web_build buildDirectory '.' viewportWidths [1280] requireWebGl false" },
+                    new { title = "Run live interaction for criterion 0", description = "Visible canvas, first pixel (0,128,0), no console errors, no other-origin requests" },
+                    new { title = "Submit QA report", description = "Use observed evidence only" }
+                } } }
+            : new { kind = "function_call", callId = "inspect", name = "execute_workspace_command",
+                arguments = new { command = "ls -la; echo ---; cat index.html 2>/dev/null; echo ---; ls -la *.js *.html 2>/dev/null; wc -c * 2>/dev/null | head -20" } }
+        }
+    });
+
     internal const string Criterion = "Serve index.html directly from the repository root. Chromium shows a visible canvas " +
         "with a green first pixel (0,128,0), no console errors and no requests to other origins. No build or install step.";
     internal const string Page = """
