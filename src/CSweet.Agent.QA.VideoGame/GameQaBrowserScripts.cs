@@ -14,7 +14,7 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
     private readonly HashSet<string> currentDrafts = new(StringComparer.Ordinal);
 
     internal AIFunction Tool(IChatClient? reviewer = null, IReadOnlyDictionary<int, string>? criteria = null,
-        Func<string>? triggerContext = null)
+        Func<string>? triggerContext = null, bool separateCompute = false)
         => AIFunctionFactory.Create(async(string script,CancellationToken token)=>{
         await source.VerifyAsync(assignment,context,token);
         var relative = DraftPath(script);
@@ -47,7 +47,7 @@ internal sealed class GameQaBrowserScripts(WorkExecutionAssignment assignment,Ga
                         mistakes or say no concrete problems. Do not supply code, a verdict or new obligations.
                         """),
                     new ChatMessage(ChatRole.User, JsonSerializer.Serialize(new { criteria, script,
-                        runner = GameQaInteractionTesting.ProbeGuidance, triggerDefinitions = triggerContext?.Invoke() }))],
+                        runner = GameQaInteractionTesting.RunnerGuidance(separateCompute), triggerDefinitions = triggerContext?.Invoke() }))],
                     new ChatOptions { Temperature = 0, MaxOutputTokens = 4096 }, token);
                 note += "\nAdvisory draft review only. Verify against the implementation. " +
                     GameQaExecution.Excerpt(critique.Text, 2400);

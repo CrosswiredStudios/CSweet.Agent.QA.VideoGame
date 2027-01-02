@@ -145,6 +145,7 @@ public sealed class BehavioralPolicyTests
         Assert.DoesNotContain("OscillatorNode", GameQaExecution.Instructions);
         Assert.Contains("save_qa_working_note", GameQaExecution.Instructions);
         var runner = GameQaInteractionTesting.Resource("qa-interactions.py");
+        Assert.Contains($"timeout={GameQaInteractionTesting.ComputeTimeoutSeconds},", runner);
         Assert.DoesNotContain("exceeds", runner);
         Assert.DoesNotContain("BUDGET", runner);
         Assert.Contains("trace.zip", runner);

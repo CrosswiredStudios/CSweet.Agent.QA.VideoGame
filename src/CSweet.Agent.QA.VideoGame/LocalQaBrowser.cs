@@ -18,6 +18,8 @@ internal sealed record LocalBrowserResult(byte[] Evidence)
 
 internal static class LocalQaBrowser
 {
+    internal const int BrowserTimeoutSeconds = 45;
+
     // This exact, approved planning constraint opts a test into the brokered browser workspace.
     internal const string ExternalComputeConstraint = "Browser verification requires separate compute.";
     internal const string ImageRoot = "/usr/lib/csweet/toolchains/node-typescript";
@@ -165,7 +167,7 @@ internal static class LocalQaBrowser
         process.StartInfo.Environment["PLAYWRIGHT_BROWSERS_PATH"] = Path.Combine(ImageRoot, "browsers");
         process.StartInfo.Environment["CSWEET_QA_LOCAL_BROWSER"] = "1";
         using var deadline = CancellationTokenSource.CreateLinkedTokenSource(token);
-        var timeout = runner == "qa-vite-launch.cjs" ? 180 : 45;
+        var timeout = runner == "qa-vite-launch.cjs" ? 180 : BrowserTimeoutSeconds;
         if (runner == "qa-vite-launch.cjs")
             foreach (var key in new[] { "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY" })
                 if (Environment.GetEnvironmentVariable(key) is { } value) process.StartInfo.Environment[key] = value;

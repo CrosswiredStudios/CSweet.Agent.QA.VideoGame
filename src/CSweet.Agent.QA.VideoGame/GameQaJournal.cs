@@ -57,15 +57,35 @@ internal sealed class GameQaJournal(WorkExecutionAssignment assignment, WorkExec
         return position<0?-1:index.Payload.Dropped+position;
     }
     private const string AuditPolicy = "criterion-evidence-v1";
+    private sealed record AuditGap(string Reason);
     internal bool ResumedAudit { get; private set; }
     internal async Task AuditPassAsync(IChatClient client, GameQaOutcome report, IReadOnlyDictionary<int,string> independentRuns, string browserEvidence, CancellationToken token)
     {
         if (!report.Passed || assignment.Verification is not null) return;
-        var gaps = await QualityEvidenceReview.GapsAsync(client, input.Planning!.AcceptanceCriteria, report,
-            new { input.Planning.Requirements, input.Planning.Constraints, Commands = await ReadReportEvidenceAsync(token), browserEvidence },
-            token, independentRuns);
+        var observations = new { input.Planning!.Requirements, input.Planning.Constraints,
+            Commands = await ReadReportEvidenceAsync(token), browserEvidence };
+        // A revised claim is not a new measurement. Bind the objection to the evidence
+        // available to the reviewer, independently of report prose and delivery attempts.
+        var key = AgentOperatingStateKey.Create("qa-audit-gap:v1", new { Identity, AuditPolicy, observations,
+            runs = independentRuns.OrderBy(pair => pair.Key) });
+        const string schema = "video-game.qa-audit-gap.v1";
+        var retained = await platform.ReadOperatingStateAsync<AuditGap>(key, token);
+        if (retained is not null)
+        {
+            if (retained.SchemaId != schema || retained.SchemaVersion != 1 || string.IsNullOrWhiteSpace(retained.Payload.Reason))
+                throw new InvalidOperationException("The retained QA objection could not be verified.");
+            throw new InvalidOperationException(retained.Payload.Reason);
+        }
+        var gaps = await QualityEvidenceReview.GapsAsync(client, input.Planning.AcceptanceCriteria, report,
+            observations, token, independentRuns);
         if (gaps.Count > 0)
-            throw new InvalidOperationException("Collect the missing evidence or report the unresolved gap. " + string.Join(" ", gaps));
+        {
+            var reason = "Collect the missing evidence or report the unresolved gap. " +
+                GameQaExecution.Excerpt(string.Join(" ", gaps), 4000);
+            var saved = await store.MergeAsync<AuditGap>(key, schema, 1, current => current ?? new(reason),
+                new Dictionary<string,string>(), key, token);
+            throw new InvalidOperationException(saved.Payload.Reason);
+        }
     }
     internal Task SaveReportAsync(GameQaOutcome report,CancellationToken token) => RecordAsync("validated-report",AuditPolicy,report,token);
     internal async Task<IReadOnlyList<Entry>> ReadScriptDraftsAsync(CancellationToken token)

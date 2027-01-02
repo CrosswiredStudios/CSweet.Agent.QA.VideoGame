@@ -1,0 +1,20 @@
+[
+  {
+    "assessments": [
+      {
+        "supported": false,
+        "requiresJourney": true,
+        "reason": "Run 1 does show a visible canvas initially with [0,128,0], initial console/network arrays empty, and after Enter it eventually reads [0,0,255]. However, the script uses waitForFunction polling for blue with a 34000 ms timeout and records no elapsed time or fixed 28-second wait/sample. It could return before 28 seconds, so it does not prove the pixel is blue after 28 seconds, nor that it remains blue at that time. Console/network state is also not rechecked after Enter. The stated timing obligation is therefore unmeasured."
+      }
+    ]
+  },
+  {
+    "assessments": [
+      {
+        "supported": true,
+        "requiresJourney": true,
+        "reason": "Single independent Run 1 for criterion 0 follows the normal ordered flow: navigate to the origin, measure a visible canvas with first pixel RGB [0,128,0], record console errors [] and external requests [], then press Enter in the same session, wait/poll up to 34 seconds for the blue transition, and re-measure the full first-pixel RGB as [0,0,255]. The script uses a direct page load with no build or install step."
+      }
+    ]
+  }
+]

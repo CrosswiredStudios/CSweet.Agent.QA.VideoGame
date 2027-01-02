@@ -77,7 +77,7 @@ internal sealed class DeliveryScopeBrowserTools(WorkExecutionAssignment assignme
             "repair_missing_test_image", "Repeat the retained QA missing-image control for the assigned repository on its exact build."),
         AIFunctionFactory.Create(async (string repositoryId, string testScriptPath, CancellationToken token, string? repairReason = null) =>
             await Select(repositoryId).Interactions.Tool(onPending).InvokeAsync(new() { ["testScriptPath"] = testScriptPath, ["repairReason"] = repairReason }, token),
-            "test_web_interactions", "Run the saved Playwright test against this repository's completed test_web_build production artifact. Supply assigned repositoryId and repository-relative testScriptPath. Real input/measurements only; at most 24 named checks and 22 seconds. Runs are budgeted per stage. Pending means finish the turn without a verdict; no polling. " + GameQaInteractionTesting.ProbeGuidance),
+            "test_web_interactions", "Run the saved Playwright test against this repository's completed test_web_build production artifact. Supply assigned repositoryId and repository-relative testScriptPath. Real input/measurements only; at most 24 named checks. Runs are budgeted per stage. Pending means finish the turn without a verdict; no polling. " + GameQaInteractionTesting.RunnerGuidance(UsesSeparateCompute)),
         AIFunctionFactory.Create(async (string repositoryId, CancellationToken token) =>
             await Select(repositoryId).Interactions.ScenarioTool(Select(repositoryId).Scripts, onPending).InvokeAsync(new(), token),
             "run_scenario_contract", "Run the shared browser scenario contract on this repository's completed test_web_build artifact (the author's " +
