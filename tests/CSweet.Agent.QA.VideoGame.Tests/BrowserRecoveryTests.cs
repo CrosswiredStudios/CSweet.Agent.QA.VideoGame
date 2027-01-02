@@ -227,6 +227,19 @@ public sealed class BrowserRecoveryTests
     public Task Root_site_planning_and_inspection_can_share_one_turn_before_verification() =>
         RunRecoveryAsync(false, "local-root-planning");
 
+    [Theory,Trait("Category","AgentHarness")]
+    [InlineData("local-probe-inconclusive-restart")]
+    [InlineData("local-probe-inconclusive-restart-omitted")]
+    public Task Instrument_repair_keeps_prior_proof_and_budget_across_restart(string scenario) =>
+        RunRecoveryAsync(false,scenario);
+
+    [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
+    public async Task Live_interrupted_measurement_requires_the_whole_criterion()
+    {
+        await RunRecoveryAsync(false, "local-probe-inconclusive-restart-omitted", liveCorrection: true);
+        await RunRecoveryAsync(false, "local-probe-inconclusive-restart", liveCorrection: true);
+    }
+
     [LiveImageFact, Trait("Category","AgentHarness"), Trait("Category","LiveModel")]
     public Task Live_independent_audit_checks_the_clean_development_launch() =>
         RunRecoveryAsync(false, "local-vite-live");
@@ -313,8 +326,10 @@ public sealed class BrowserRecoveryTests
         var probeRepair = scenario.StartsWith("local-probe-", StringComparison.Ordinal);
         var mixedProbe = scenario.StartsWith("local-probe-inconclusive", StringComparison.Ordinal);
         if (mixedProbe) criterion = "In one browser run, observe the visible canvas and verify a non-null WebGL offscreen framebuffer is bound.";
-        var interruptedProbe = scenario == "local-probe-inconclusive-interrupted";
-        var repairFails = probeRepair && !interruptedProbe && scenario is not ("local-probe-corrected" or "local-probe-inconclusive" or "local-probe-renamed");
+        var restartProbe = scenario.StartsWith("local-probe-inconclusive-restart",StringComparison.Ordinal);
+        var interruptedProbe = scenario == "local-probe-inconclusive-interrupted" || restartProbe;
+        var repairFails = probeRepair && (!interruptedProbe || restartProbe && scenario.EndsWith("-omitted")) &&
+            scenario is not ("local-probe-corrected" or "local-probe-inconclusive" or "local-probe-renamed");
         var correctionReviews = 0;
         var renamed = scenario.StartsWith("local-probe-renamed", StringComparison.Ordinal);
         var missingPrecondition = scenario == "scenario-precondition";
@@ -745,7 +760,9 @@ public sealed class BrowserRecoveryTests
                     }
                     if (request.GetRawText().Contains("qa_journey_scope"))
                     {
-                        if (liveCorrection) return AuditLaunchAsync(request, cancellation);
+                        // Inject a missed omission at preflight so the final measurement
+                        // comparison must catch the incomplete execution independently.
+                        if (liveCorrection && !repairFails) return AuditLaunchAsync(request, cancellation);
                         return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
                             missing = mixedProbe && !repairFails ? "Restore the missing target check." : ""
                         }) }));
@@ -754,9 +771,15 @@ public sealed class BrowserRecoveryTests
                     {
                         correctionReviews++;
                         Assert.Contains("offscreen target", request.GetRawText());
+                        if (interruptedProbe)
+                        {
+                            Assert.Contains(criterion, request.GetRawText());
+                            Assert.Contains("paddleX", request.GetRawText());
+                        }
                         if (liveCorrection) return AuditLaunchAsync(request, cancellation);
                         return Task.FromResult(JsonSerializer.SerializeToElement(new { text = JsonSerializer.Serialize(new {
-                            assessments = new[] { new { supported = scenario == "local-probe-renamed",
+                            assessments = new[] { new { supported = scenario == "local-probe-renamed" ||
+                                interruptedProbe && request.GetRawText().Contains("bound framebuffer"),
                                 requiresJourney = false, reason = "Compared retained and corrected measurements" } }
                         }) }));
                     }
@@ -886,9 +909,10 @@ public sealed class BrowserRecoveryTests
                     if (probeRepair)
                     {
                         const string first = "await page.goto(origin); check('canvas', await page.locator('canvas').isVisible(), 'canvas visibility');";
-                        const string wrong = "await page.goto(origin); const bound = await page.evaluate(() => { const gl = document.querySelector('canvas').getContext('webgl2'); return gl.getParameter(gl.FRAMEBUFFER) !== null; }); check('offscreen target', bound, String(bound));";
+                        const string target = "const bound = await page.evaluate(() => { const gl = document.querySelector('canvas').getContext('webgl2'); return gl.getParameter(gl.FRAMEBUFFER) !== null; }); check('offscreen target', bound, String(bound));";
+                        var wrong = (interruptedProbe ? first + " await page.evaluate(() => window.input.paddleX);" : "await page.goto(origin);") + target;
                         var corrected = scenario.EndsWith("-omitted", StringComparison.Ordinal) ? first : wrong.Replace("gl.FRAMEBUFFER)", "gl.FRAMEBUFFER_BINDING)");
-                        if (mixedProbe && !repairFails) corrected = first + corrected.Replace("await page.goto(origin);", "");
+                        if (mixedProbe && !repairFails) corrected = first + target.Replace("gl.FRAMEBUFFER)", "gl.FRAMEBUFFER_BINDING)");
                         if (renamed) corrected = corrected.Replace("offscreen target", "offscreen target binding")
                             .Replace("String(bound)", "'gl.getParameter(gl.FRAMEBUFFER_BINDING) !== null: ' + String(bound)");
                         if (scenario == "local-probe-renamed-weaker")
@@ -896,6 +920,12 @@ public sealed class BrowserRecoveryTests
                                 .Replace("gl.getParameter(gl.FRAMEBUFFER_BINDING) !== null", "!!gl");
                         const string reason = "I queried FRAMEBUFFER instead of FRAMEBUFFER_BINDING in my WebGL measurement.";
                         static string PathFor(string script) => "qa/browser-" + Convert.ToHexStringLower(SHA256.HashData(Encoding.UTF8.GetBytes(script))) + ".cjs";
+                        if (restartProbe && call==7 && !recovering)
+                        {
+                            Assert.Contains("paddleX",request.GetProperty("messages").ToString());
+                            interruption.Cancel();
+                            throw new OperationCanceledException(interruption.Token);
+                        }
                         if (call is 2 or 4 or 8) return Tool("save_browser_test_script", new { script = call == 2 ? first : call == 4 ? wrong : corrected });
                         if (call is 3 or 5) return Tool("test_web_interactions", new { testScriptPath = PathFor(call == 3 ? first : wrong) });
                         // The first passing report was rejected. The original script is idempotent even with a repair reason.
@@ -1208,6 +1238,19 @@ public sealed class BrowserRecoveryTests
                     await previousJournal.RecordAsync("vite-launch", "Earlier run", launchFixture.GetProperty("receipt"), default);
                     await previousJournal.SaveReportAsync(previous!, default);
                 }
+                if (restartProbe)
+                {
+                    try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun,retry,cancellationToken:interruption.Token); }
+                    catch(OperationCanceledException) when(interruption.IsCancellationRequested) { }
+                    Assert.True(interruption.IsCancellationRequested);
+                    Assert.Equal(3,launches.Count);
+                    Assert.Empty(commentKeys);
+                    recovering=true;
+                    calls=6;
+                    host=new TestHost(Agent(),runtime,businessId:organization.ToString(),installationId:installation.ToString());
+                    configured=await host.ApplyConfigurationAsync(new(installation,"1",preferences,[..preferences.Keys],1,digest));
+                    Assert.True(configured.Succeeded,configured.Error);
+                }
                 if (scenario == "local-image-interrupted")
                 {
                     try { await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry, cancellationToken: interruption.Token); }
@@ -1297,13 +1340,22 @@ public sealed class BrowserRecoveryTests
                     if (scenario.EndsWith("-live")) Assert.InRange(launchAudits, 1, 3);
                     else Assert.True(launchAudits == (failedLaunch ? 0 : scenario == "local-vite-final-replay" ? 2 : 1), $"Observed {launchAudits} audits. {verdict.Summary}");
                 }
-                if (renamed) Assert.Equal(1, correctionReviews);
+                if (renamed || interruptedProbe) Assert.Equal(1, correctionReviews);
                 if (mixedProbe && repairFails)
                 {
-                    Assert.Equal(12, calls);
+                    Assert.Equal(4,launches.Count);
+                    Assert.All(launches, run=>Assert.Equal(launches[0].BuildHash, run.BuildHash));
+                    Assert.True(calls==12,$"After {calls} calls: {verdict.OutcomeCode} {verdict.Summary}");
                     Assert.Equal(WorkExecutionDispositions.Blocked, verdict.Disposition);
                     Assert.Contains(WorkExecutionDiagnostics.DecisionRequired, verdict.Diagnostics);
                     Assert.Single(commentKeys);
+                    host = new TestHost(Agent(), runtime, businessId: organization.ToString(), installationId: installation.ToString());
+                    reply = await host.ExecuteCapabilityAsync(WorkManagementCapabilityNames.ExecutionRun, retry);
+                    Assert.True(reply.Succeeded, reply.Error);
+                    var replay = reply.Value!.Value.Deserialize<WorkExecutionOutcomeV1>(json)!;
+                    Assert.Equal(verdict.AttemptId, replay.AttemptId);
+                    Assert.Equal(verdict.Disposition, replay.Disposition);
+                    Assert.Equal((12, 4, 1), (calls, launches.Count, comments));
                     return;
                 }
                 if (scenario == "local-environment-gap" || failedLaunch)

@@ -163,7 +163,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             QaScenarioAssessment.VerdictGuidance : "") +
         (state.Repair?.ReviewFeedback is { } feedback ? "\nIndependent comparison found missing evidence: " + feedback :
             state.Repair is { } repair ? "\nOutstanding test repair: " + repair.Reason +
-            ". Repeat these failed assertions: " + string.Join(", ", repair.Checks.Select(c => c.Name)) : "") +
+            ". Resolve these checks: " + string.Join(", ", repair.Checks.Select(c => c.Name)) : "") +
         (state.Complete && NeedsMeasurement ? "\n" + MeasurementFeedback : "") +
         (state.Complete ? $"\nBehavioral runs used in this stage: {state.Run}; ordinary budget: {policy.MaximumRuns}. " +
             (CanSupplyImage ? GameQaImageFixture.Guidance : CanRepair ? RepairGuidance : "") : "");
@@ -296,12 +296,15 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             // A fresh ordinary run may use a different instrument and assertion names
             // for a previously unobserved event. A repair past the limit must repeat
             // the original check. Actual failed assertions always stay pinned.
-            else if (CanRepair && (Failed || correcting && (!NeedsMeasurement || RunsUsed >= policy.MaximumRuns)))
+            else if (CanRepair && (Failed || state!.Report!.ScriptError != null &&
+                state.Report.Checks.Any(c => IsAssertion(c) && c.Criterion.HasValue) ||
+                correcting && (!NeedsMeasurement || RunsUsed >= policy.MaximumRuns)))
             {
                 var required = (repair?.Checks ?? []).Concat(state!.Report!.Checks.Where(c =>
                     (IsAssertion(c) || c.Kind == "inconclusive") && !c.Satisfied))
-                    .DistinctBy(c => (c.Name, c.Criterion)).ToArray();
-                repair = new(correcting ? Excerpt(repairReason!, 600) : "Follow-up to a failed authored assertion",
+                    .Concat(InterruptedCriteria(state.Report))
+                    .DistinctBy(c => (c.Name, c.Criterion, c.Kind == Interrupted)).ToArray();
+                repair = new(correcting ? Excerpt(repairReason!, 600) : "Follow-up to an incomplete browser run",
                     required, repair?.RequiresConsoleControl ?? false, OriginalScript: state.Script);
             }
             var next = new State(journal.Identity, source.Commit, build.BuildSha256, build.EnvironmentId ?? Guid.Empty, hash, script,
@@ -346,6 +349,23 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         state = await CompleteReportAsync(next, report, zip, token);
         await SaveAsync(token);
         if (correctionReviewer != null) await ReviewCorrectionsAsync(correctionReviewer, token);
+    }
+
+    // Internal obligation only. The runner cannot emit this kind. A crash can
+    // precede the missing check, so no check name exists to pin or match.
+    private const string Interrupted = "interrupted";
+    private IEnumerable<Check> InterruptedCriteria(Report prior)
+    {
+        if (prior.ScriptError is null) yield break;
+        foreach (var group in prior.Checks.Where(c => IsAssertion(c) && c.Criterion.HasValue)
+            .GroupBy(c => c.Criterion!.Value))
+        {
+            var index = group.Key;
+            var requirement = acceptanceCriteria != null && index < acceptanceCriteria.Count
+                ? acceptanceCriteria[index] : $"Criterion {index} (definition unavailable)";
+            yield return new(requirement, false, JsonSerializer.Serialize(new { prior.ScriptError, partialChecks = group }, Json),
+                index, Interrupted);
+        }
     }
 
     // A focused fix must not spend the final run on a fragment of a journey.
@@ -399,12 +419,16 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
             repair.Checks.Any(c => c.Criterion == null)) return;
         var measured = report.Checks.Where(c => IsAssertion(c) && c.Satisfied).ToArray();
         if (repair.Checks.GroupBy(c => c.Criterion).Any(group =>
-            measured.Count(c => c.Criterion == group.Key) < group.Count())) return;
+            measured.Count(c => c.Criterion == group.Key) < Math.Max(1, group.Count(c => c.Kind != Interrupted)) ||
+            group.Any(c => c.Kind == Interrupted) && (acceptanceCriteria == null || group.Key >= acceptanceCriteria.Count))) return;
         ValidateBinding();
         state = current with { Repair = repair with { ReviewStarted = true } };
         await SaveAsync(token);
-        var obligations = repair.Checks.Select(c =>
-            $"Confirm the corrected run independently repeated and resolved this exact check for index {c.Criterion}: {c.Name}. " +
+        var obligations = repair.Checks.Select(c => c.Kind == Interrupted
+            ? $"Confirm the corrected run independently repeated and completed criterion {c.Criterion}: {c.Name}. " +
+              "The previous script stopped early. Require actual measurements of every required step in the corrected run. " +
+              "Repeating only a successful fragment is insufficient."
+            : $"Confirm the corrected run independently repeated and resolved this exact check for index {c.Criterion}: {c.Name}. " +
             "Changing the label or instrument is allowed. Compare the actual behavior, not an invalid timing assumption. " +
             "Reject omissions, weaker checks, different triggers and unexplained contradictions.").ToArray();
         var runs = Enumerable.Range(0, obligations.Length).ToDictionary(i => i, i =>
@@ -633,12 +657,12 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                 !report.Checks.Any(c => c.Kind == "inconclusive" && outstanding.Checks.Any(o => o.Criterion == c.Criterion)) &&
                 (run.ImageFixturePath is null || report.TestImagePath == run.ImageFixturePath) &&
                 (!outstanding.RequiresConsoleControl || report.ConsoleErrorControl is not null) &&
-                assertions.Any(c => c.Satisfied) && outstanding.Checks.All(original => assertions.Any(
+                assertions.Any(c => c.Satisfied) && outstanding.Checks.All(original => original.Kind != Interrupted && assertions.Any(
                     c => c.Satisfied && c.Name == original.Name && c.Criterion == original.Criterion));
             await journal.RecordAsync("browser-check-repair", outstanding.Reason,
                 new { report.ScriptSha256, report.BuildSha256, outstanding.Checks, verified }, token);
             if (verified) outstanding = null;
-            else foreach (var check in outstanding.Checks.Where(c => c.Kind == "inconclusive"))
+            else foreach (var check in outstanding.Checks.Where(c => c.Kind is "inconclusive" or Interrupted))
                 if (check.Criterion is int missing)
                     results[missing] = new(missing, false, run.Run, Inconclusive: true);
         }
