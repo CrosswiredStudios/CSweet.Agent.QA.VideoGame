@@ -10,6 +10,7 @@
     "specializationKeys": [
       "vite-dev-chromium-v1",
       "vite-clean-checkout-v2",
+      "chromium-local-45s-v1",
       "retained-checkout-v1",
       "retained-history-v1",
       "retained-sequence-v1",
@@ -25,7 +26,7 @@
   },
   "id": "com.csweet.video-game-qa",
   "name": "Rohan Desai",
-  "version": "5.20.5",
+  "version": "5.20.6",
   "publisher": {
     "id": "com.csweet",
     "name": "C-Sweet"

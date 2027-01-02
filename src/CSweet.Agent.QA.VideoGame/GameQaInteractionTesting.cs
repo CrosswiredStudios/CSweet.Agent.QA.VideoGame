@@ -20,6 +20,12 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     private static readonly JsonSerializerOptions Json = new(JsonSerializerDefaults.Web);
     private const string RunnerVersion = "10";
     private bool CanSupplyImage => browser.CompletedBuild?.Report?.Passed == true && GameQaImageFixture.MissingImage(state) is not null;
+    internal const int ComputeTimeoutSeconds = 22;
+    internal static string RunnerGuidance(bool separateCompute) =>
+        $"The assigned browser has {(separateCompute ? ComputeTimeoutSeconds : LocalQaBrowser.BrowserTimeoutSeconds)} seconds total, including Chromium startup and evidence capture. " +
+        "Estimate time from normal entry to the required trigger before spending a run. Keep ordered steps in one session. Split only independent checks. " +
+        ProbeGuidance;
+
     internal const string ProbeGuidance =
         "For input timing use the runner's await observeInput(eventType, action, read, frameCount=3). " +
         "It returns {before, boundary, frames} sampled before the action, at the trusted event after queued handlers, and on subsequent animation frames. " +
@@ -114,6 +120,15 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
     internal string? HarnessError => state?.HarnessError ?? state?.Report?.ScriptError;
     internal int RunsUsed => state?.Run ?? 0;
     internal int MaximumRuns => policy.MaximumRuns;
+    internal WorkExecutionEvidence? CapacityEvidence => browser.UsesSeparateCompute || browser.CompletedBuild is null
+        ? null
+        : new("qa-interaction-capacity", "chromium-local-45s-v1", JsonSerializer.Serialize(new
+        {
+            sourceCommitSha = source.Commit,
+            timeoutSeconds = LocalQaBrowser.BrowserTimeoutSeconds,
+            ordinaryRunsRemaining = Math.Max(0, MaximumRuns - RunsUsed),
+            correctionAvailable = CanRepair
+        }, Json));
     /// <summary>Acceptance criteria (zero-based) whose most recent assertion in this stage was satisfied.</summary>
     internal IReadOnlyDictionary<int,string> IndependentRuns => Results()
         .Where(x => x.Satisfied && x.IndependentEvidence is not null)
@@ -233,7 +248,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         "repair_missing_test_image", "Rerun the retained QA-authored missing-image control once on the same build with a runner-supplied PNG. Keep every original assertion. Only available for a verified QA fixture failure.");
     internal AIFunction Tool(Action? onPending=null) => AIFunctionFactory.Create(
         (CancellationToken token, string testScriptPath, string? repairReason=null) => RunToolAsync(token, testScriptPath, repairReason, false, onPending),
-        "test_web_interactions", ToolDescription + ProbeGuidance);
+        "test_web_interactions", ToolDescription + RunnerGuidance(browser.UsesSeparateCompute));
     private async Task<object> RunToolAsync(CancellationToken token, string? testScriptPath, string? repairReason, bool repairMissingImage, Action? onPending) {
         var build = browser.CompletedBuild ?? throw new InvalidOperationException("First complete test_web_build for this source's production output.");
         await source.VerifyAsync(assignment,context,token);
@@ -396,7 +411,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
                 require results before execution or add requirements. Return an empty missing string if no clear omission.
                 """),
             new ChatMessage(ChatRole.User, JsonSerializer.Serialize(new { criteria, prior.Checks, prior.ScriptError,
-                runner = ProbeGuidance, triggerDefinitions = AuditContext(), script }, Json))],
+                runner = RunnerGuidance(browser.UsesSeparateCompute), triggerDefinitions = AuditContext(), script }, Json))],
             new ChatOptions { Temperature = 0, MaxOutputTokens = 4096,
                 ResponseFormat = ChatResponseFormat.ForJsonSchema(JsonSerializer.Deserialize<JsonElement>(schema), "qa_journey_scope") }, token);
         var review = JsonSerializer.Deserialize<ScopeReview>(response.Text, Json);
@@ -437,7 +452,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         var gaps = await QualityEvidenceReview.GapsAsync(client, obligations, new { repair.Reason },
             new { Provenance = "The QA runner executed the supplied Playwright bodies, provided page and the build URL origin, " +
                 "and recorded each check(name, boolean, evidence, options) below. Judge only whether the corrected observation resolves the original.",
-                Runner = ProbeGuidance, TriggerDefinitions = AuditContext(),
+                Runner = RunnerGuidance(browser.UsesSeparateCompute), TriggerDefinitions = AuditContext(),
                 report.SourceCommitSha, report.BuildSha256, report.BrowserVersion, report.RequestId, report.EvidenceSha256,
                 repair.OriginalScript, OriginalObservations = repair.Checks, CorrectedAssertions = measured,
                 CorrectedScript = current.Script, report.ScriptSha256 }, token, runs);
@@ -458,7 +473,7 @@ internal sealed class GameQaInteractionTesting(WorkExecutionAssignment assignmen
         await SaveAsync(token);
     }
 
-    private const string ToolDescription = "Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. To test whether the candidate detects a console error, call await emitControlConsoleError() after installing the candidate detector. Assert its actual reaction. The runner records its unique injected event separately. Direct console.error calls and unexpected browser errors fail the run. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Keep each script under 22 seconds; split longer checks into focused scripts. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. ";
+    private const string ToolDescription = "Run independent Playwright checks against the exact production build already tested by test_web_build. Use save_browser_test_script to retain a focused script without shell quoting or policy false matches, then supply its returned testScriptPath. The script is the BODY of an async function receiving page, context, origin and check(name, satisfiedBoolean, concreteEvidenceString, { criterion, kind }). criterion is the zero-based index of the acceptance criterion the check serves; kind is 'assertion' (default: satisfied means the criterion holds as required) or 'observation' (records a measured value and never fails the run). Name checks for what they verify; satisfied=true must always mean 'as required'. Use await page.goto(origin) for server delivery or new URL(relativeOutputFile, buildFileUrl).href for local-file delivery of the same extracted build. Only the build and its loopback origin are routed. Use Playwright input/viewport operations and page.evaluate for real browser measurements. page.evaluate runs in a separate browser realm: outer variables are unavailable. Pass required values in its single serialized object argument. Prefer the application's own observable hooks and UI over its internals. You may install page.addInitScript hooks before navigation, then exercise real application APIs/UI. Up to 24 uniquely named checks. To test whether the candidate detects a console error, call await emitControlConsoleError() after installing the candidate detector. Assert its actual reaction. The runner records its unique injected event separately. Direct console.error calls and unexpected browser errors fail the run. Do not mock browser APIs or hard-code success. Scripts must use the provided browser APIs and observe behavior of the assigned build. Runs are budgeted per stage. Correcting a script does not require a new stage. The result, exact test script, screenshot and trace are retained. No QA verdict while pending. Unavailable or untested behavior is satisfied=false, unverifiable=true, never a pass. ";
 
     /// <summary>
     /// run_scenario_contract: saves the shared scenario script as an ordinary source-bound draft (so continuation restores

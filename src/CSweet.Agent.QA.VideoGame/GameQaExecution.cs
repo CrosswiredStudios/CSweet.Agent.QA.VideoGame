@@ -146,7 +146,7 @@ public sealed partial class SpecialistAgent
                 reportTool, journal, browser.Tool(reportBudget.PauseForCompute), prepared.HistoryTool(assignment, context, journal),
                 interactions.Tool(reportBudget.PauseForCompute), scripts.Tool(interactions.NeedsMeasurement ? client : null,
                     interactions.MeasurementIndexes.Where(i => i >= 0 && i < input.Planning.AcceptanceCriteria.Count)
-                        .ToDictionary(i => i, i => input.Planning.AcceptanceCriteria[i]), interactions.AuditContext),
+                        .ToDictionary(i => i, i => input.Planning.AcceptanceCriteria[i]), interactions.AuditContext, browser.UsesSeparateCompute),
                 GameQaDiscussion.Tool(assignment, delivery, (request, ct) => context.Platform.Work.ReadCommentsAsync(request, ct)), recorder);
             qaOptions.ChatOptions!.Tools!.Add(workingNote.Tool());
             prepared.AttachGitHistory(assignment, context, qaOptions.ChatOptions);
@@ -270,6 +270,8 @@ public sealed partial class SpecialistAgent
                         : new WorkExecutionOutcomeV1(assignment.StageExecutionId, assignment.AttemptId,
                             WorkExecutionDispositions.Completed, assignment.Verification is null ? verdict : ReviewVerification.Measured, comment.Body, reportOutput,
                             [new WorkExecutionEvidence("commit", "Independently tested source", prepared.Commit), .. browser.ExecutionEvidence], []);
+                    if (needsDecision && interactions.CapacityEvidence is { } capacity)
+                        completedOutcome = completedOutcome with { Evidence = [.. completedOutcome.Evidence, .. browser.ExecutionEvidence, capacity] };
                     if (launch.Criteria.Length > 0)
                         completedOutcome = completedOutcome with { Evidence = [.. completedOutcome.Evidence,
                             new("qa-development-launch", "vite-clean-checkout-v2", launch.Receipt())] };

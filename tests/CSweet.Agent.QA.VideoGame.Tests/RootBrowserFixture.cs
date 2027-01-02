@@ -49,6 +49,26 @@ internal static class RootBrowserFixture
         check('console and network', !errors.length && !external.length, JSON.stringify({errors,external}), {criterion:0});
         """;
 
+    internal const string DelayedModule = Module + """
+
+        document.addEventListener('keydown', event => {
+          if (event.key === 'Enter' && event.isTrusted) setTimeout(() => {
+            ctx.fillStyle = 'blue';
+            ctx.fillRect(0,0,10,10);
+          }, 28000);
+        }, { once:true });
+        """;
+    internal const string DelayedProbe = Probe + """
+
+        await page.keyboard.press('Enter');
+        const start = Date.now();
+        await page.waitForTimeout(28100);
+        const after = await canvas.evaluate(c => Array.from(c.getContext('2d').getImageData(0,0,1,1).data).slice(0,3));
+        const elapsedMs = Date.now() - start;
+        check('delayed blue response', elapsedMs >= 28000 && after.join() === '0,0,255', JSON.stringify({after,elapsedMs}), {criterion:0});
+        check('full journey console and network', !errors.length && !external.length, JSON.stringify({errors,external}), {criterion:0});
+        """;
+
     internal static async Task NodeAsync(string directory, params string[] arguments)
     {
         var start = new ProcessStartInfo("node") { WorkingDirectory = directory, UseShellExecute = false,
@@ -89,7 +109,7 @@ internal static class RootBrowserFixture
 
     internal static async Task<LocalBrowserResult> RunAsync(LocalBrowserRun run, CancellationToken ct)
     {
-        if (run.Script is not null) Assert.Equal(Probe, run.Script);
+        if (run.Script is not null) Assert.Contains(run.Script, new[] { Probe, DelayedProbe });
         var dir = Directory.CreateTempSubdirectory("qa-root-check-");
         try
         {
@@ -98,7 +118,7 @@ internal static class RootBrowserFixture
             var evidence = dir.CreateSubdirectory("evidence");
             foreach (var name in new[] { "qa-local-browser.cjs", "qa-interactions.cjs", "qa-request-policy.cjs" })
                 await File.WriteAllTextAsync(Path.Combine(dir.FullName, name), GameQaInteractionTesting.Resource(name), ct);
-            if (run.Script != null) await File.WriteAllTextAsync(Path.Combine(dir.FullName, "test.cjs"), Probe, ct);
+            if (run.Script != null) await File.WriteAllTextAsync(Path.Combine(dir.FullName, "test.cjs"), run.Script, ct);
 
             // Supply the workstation browser in place of the Office image's Playwright cache.
             await File.WriteAllTextAsync(Path.Combine(dir.FullName, "browser.cjs"), """
@@ -123,7 +143,7 @@ internal static class RootBrowserFixture
             using var process = Process.Start(start)!;
             var errors = process.StandardError.ReadToEndAsync(ct);
             using var timeout = CancellationTokenSource.CreateLinkedTokenSource(ct);
-            timeout.CancelAfter(TimeSpan.FromSeconds(50));
+            timeout.CancelAfter(TimeSpan.FromSeconds(LocalQaBrowser.BrowserTimeoutSeconds));
             try { await process.WaitForExitAsync(timeout.Token); }
             catch (OperationCanceledException) { if (!process.HasExited) process.Kill(true); throw; }
             Assert.True(process.ExitCode == 0, await errors);

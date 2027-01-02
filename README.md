@@ -1,6 +1,6 @@
 # Video Game QA
 
-[Version 5.20.5](releases/5.20.5.md) · Fixes local Chromium checks when the checkout path has a different spelling on disk.
+[Version 5.20.6](releases/5.20.6.md) · Reports the deadline of the assigned browser runner before QA plans a measurement.
 
 [Version 5.20.3](releases/5.20.3.md) · The workstation browser test handles mixed file inspections while denying shell execution. Production command permissions are unchanged.
 
