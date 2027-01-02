@@ -1410,6 +1410,8 @@ public sealed class BrowserRecoveryTests
                         using var zip = new ZipArchive(new MemoryStream(launches[1].Build));
                         Assert.NotNull(zip.GetEntry("qa/site.js"));
                         Assert.Null(zip.GetEntry(".csweet/runtime-workspace.txt"));
+                        if (scenario == "local-root-probe")
+                            await RootBrowserFixture.VerifySiteAsync(zip);
                         if (legacyRoot)
                         {
                             var current = Assert.Single(states.Values, row => row.StateKey.StartsWith("qa-local-browser:", StringComparison.Ordinal));

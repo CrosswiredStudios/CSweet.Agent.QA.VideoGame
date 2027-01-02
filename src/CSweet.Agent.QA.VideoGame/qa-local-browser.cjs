@@ -9,7 +9,9 @@ const types = {
   '.ogg': 'audio/ogg', '.mp3': 'audio/mpeg', '.woff2': 'font/woff2'
 };
 
-function serverFor(root) {
+function serverFor(directory) {
+  // Match fs.realpath on requests even when Windows canonicalizes a parent directory's case.
+  const root = require('node:fs').realpathSync.native(directory);
   return http.createServer(async (request, response) => {
     try {
       if (request.method !== 'GET' && request.method !== 'HEAD') return response.writeHead(405).end();

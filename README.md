@@ -1,6 +1,6 @@
 # Video Game QA
 
-[Version 5.20.4](releases/5.20.4.md) · Updates the QA runtime to SDK 5.85.0.
+[Version 5.20.5](releases/5.20.5.md) · Fixes local Chromium checks when the checkout path has a different spelling on disk.
 
 [Version 5.20.3](releases/5.20.3.md) · The workstation browser test handles mixed file inspections while denying shell execution. Production command permissions are unchanged.
 

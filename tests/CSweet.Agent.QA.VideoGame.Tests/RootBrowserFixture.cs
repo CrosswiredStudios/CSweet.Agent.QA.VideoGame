@@ -49,6 +49,44 @@ internal static class RootBrowserFixture
         check('console and network', !errors.length && !external.length, JSON.stringify({errors,external}), {criterion:0});
         """;
 
+    internal static async Task NodeAsync(string directory, params string[] arguments)
+    {
+        var start = new ProcessStartInfo("node") { WorkingDirectory = directory, UseShellExecute = false,
+            RedirectStandardError = true, CreateNoWindow = true };
+        foreach (var value in arguments) start.ArgumentList.Add(value);
+        using var node = Process.Start(start)!;
+        var errors = node.StandardError.ReadToEndAsync();
+        using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
+        try { await node.WaitForExitAsync(limit.Token); }
+        catch (OperationCanceledException) { node.Kill(true); throw; }
+        Assert.True(node.ExitCode == 0, await errors);
+    }
+
+    internal static async Task VerifySiteAsync(ZipArchive zip)
+    {
+        var dir = Directory.CreateTempSubdirectory("qa-server-");
+        try
+        {
+            zip.ExtractToDirectory(dir.CreateSubdirectory("build").FullName);
+            const string runner = "qa-local-browser.cjs";
+            File.WriteAllText(Path.Combine(dir.FullName, runner), GameQaInteractionTesting.Resource(runner));
+            await NodeAsync(dir.FullName, "-e", """
+                const assert = require('node:assert/strict');
+                const server = require('./qa-local-browser.cjs').serverFor('./build');
+                server.listen(0, '127.0.0.1', async () => {
+                  try {
+                    const url = 'http://127.0.0.1:' + server.address().port;
+                    const response = await fetch(url);
+                    assert.equal(response.status, 200);
+                    assert.equal(await response.text(), require('node:fs').readFileSync('./build/index.html','utf8'));
+                    assert.equal((await fetch(url + '/..%2fqa-local-browser.cjs')).status, 404);
+                  } finally { server.close(); }
+                });
+                """);
+        }
+        finally { dir.Delete(true); }
+    }
+
     internal static async Task<LocalBrowserResult> RunAsync(LocalBrowserRun run, CancellationToken ct)
     {
         if (run.Script is not null) Assert.Equal(Probe, run.Script);
