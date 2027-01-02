@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using CSweet.Agent.SDK;
 
 namespace CSweet.Agent.QA.VideoGame.Tests;
@@ -29,18 +28,6 @@ public sealed class ScopedChromiumTests
             }};
             </script>
             """;
-        async Task NodeAsync(string directory, params string[] arguments)
-        {
-            var start = new ProcessStartInfo("node") { WorkingDirectory = directory, UseShellExecute = false,
-                RedirectStandardError = true, CreateNoWindow = true };
-            foreach (var value in arguments) start.ArgumentList.Add(value);
-            using var node = Process.Start(start)!;
-            var errors = node.StandardError.ReadToEndAsync();
-            using var limit = new CancellationTokenSource(TimeSpan.FromMinutes(2));
-            try { await node.WaitForExitAsync(limit.Token); }
-            catch (OperationCanceledException) { node.Kill(true); throw; }
-            Assert.True(node.ExitCode == 0, await errors);
-        }
         try
         {
             Directory.CreateDirectory(Path.Combine(site, ".csweet"));
@@ -49,7 +36,7 @@ public sealed class ScopedChromiumTests
             File.WriteAllText(Path.Combine(site, "fixture", "index.html"), Page("fixture-passing", 4));
             File.WriteAllText(Path.Combine(site, "observations.md"), "Generated fixture observations.");
             File.WriteAllText(Path.Combine(site, BrowserScenarios.RunnerPath), BrowserScenarios.RunnerScript);
-            await NodeAsync(site, BrowserScenarios.RunnerPath, "fixture", "--record", "observations.md");
+            await RootBrowserFixture.NodeAsync(site, BrowserScenarios.RunnerPath, "fixture", "--record", "observations.md");
             var plan = QaScenarioPlan.Create(root, true);
             File.WriteAllText(Path.Combine(root, "test.cjs"), plan.Script);
             File.WriteAllText(Path.Combine(root, "qa-local-browser.cjs"), GameQaInteractionTesting.Resource("qa-local-browser.cjs"));
@@ -58,7 +45,7 @@ public sealed class ScopedChromiumTests
                 const {serverFor} = require('./qa-local-browser.cjs');
                 const {chromium} = require(process.env.CSWEET_QA_PLAYWRIGHT);
                 (async () => {
-                  const server = serverFor(fs.realpathSync('./site'));
+                  const server = serverFor('./site');
                   const browser = await chromium.launch({headless:true,executablePath:process.env.CHROMIUM_PATH});
                   try {
                     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
@@ -71,7 +58,7 @@ public sealed class ScopedChromiumTests
                   } finally { server.close(); await browser.close(); }
                 })().catch(err => {console.error(err); process.exitCode=1;});
                 """);
-            await NodeAsync(root, "probe.cjs");
+            await RootBrowserFixture.NodeAsync(root, "probe.cjs");
             var result = plan.Review(File.ReadAllText(Path.Combine(root, "scenarios.json")));
             Assert.Empty(result.Blockers);
             Assert.Contains("shell", result.Note);
